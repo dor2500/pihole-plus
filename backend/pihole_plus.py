@@ -284,6 +284,7 @@ def health():
                     "packages": _updates_cache["packages"], "job": dict(_update_job)},
         "reboot_required": os.path.exists("/var/run/reboot-required"),
         "fail2ban_banned": banned,
+        "autofix": autofix_state(),
     }
 
 
@@ -557,6 +558,253 @@ def bg(cmd):
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+# --------------------------------------------------------------------------- diagnostics & self-repair
+_af = {"checks": [], "last_run": 0, "running": False, "attempts": {}}
+af_lock = threading.Lock()
+
+
+def af_enabled():
+    return bool(read_json(CONFIG_FILE, {}).get("autofix", True))
+
+
+def af_log(msg, ok=True):
+    with state_lock:
+        st = load_state()
+        st.setdefault("fixlog", []).insert(0, {"t": int(time.time()), "ok": ok, "msg": msg})
+        st["fixlog"] = st["fixlog"][:40]
+        save_state(st)
+    log("autofix:", msg)
+
+
+def _may_attempt(key, per_hour=3):
+    """Limit repeated repair attempts so a broken service is not restarted forever."""
+    now = time.time()
+    hist = [t for t in _af["attempts"].get(key, []) if now - t < 3600]
+    if len(hist) >= per_hour:
+        return False
+    hist.append(now)
+    _af["attempts"][key] = hist
+    return True
+
+
+def _dns_ok():
+    for name in ("pi-hole.net", "google.com"):
+        try:
+            r = subprocess.run(["dig", "+short", "+time=2", "+tries=1", "@127.0.0.1", name],
+                               capture_output=True, text=True, timeout=6)
+            if r.returncode == 0 and r.stdout.strip():
+                return True
+        except FileNotFoundError:
+            r = subprocess.run(["getent", "hosts", name], capture_output=True, text=True, timeout=6)
+            if r.returncode == 0:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _restart(unit, wait=4):
+    subprocess.run(["systemctl", "restart", unit + ".service"], capture_output=True, timeout=90)
+    time.sleep(wait)
+    return subprocess.run(["systemctl", "is-active", "--quiet", unit + ".service"]).returncode == 0
+
+
+def run_checks(fix=False):
+    """Run every health check; when fix is True, try to repair what failed and re-check it."""
+    checks = []
+
+    def add(cid, level, label, fixable=False, fixed=None):
+        checks.append({"id": cid, "level": level, "ok": level == "ok", "label": label,
+                       "fixable": fixable, "fixed": fixed})
+
+    # 1. DNS answers
+    if _dns_ok():
+        add("dns", "ok", "פענוח DNS עובד")
+    elif fix and _may_attempt("dns"):
+        ok = _restart("pihole-FTL", 6) and _dns_ok()
+        af_log("שרת ה-DNS לא ענה והופעל מחדש" + ("" if ok else ", אבל עדיין לא עונה"), ok)
+        add("dns", "ok" if ok else "bad", "ה-DNS תוקן (הופעל מחדש)" if ok else "שרת ה-DNS לא עונה", True, ok)
+    else:
+        add("dns", "bad", "שרת ה-DNS לא עונה לשאילתות", True)
+
+    # 2. blocking switched off without a timer (could be on purpose, so only offer a fix)
+    try:
+        b = ftl.call("GET", "/dns/blocking")
+        if b.get("blocking") == "disabled" and not b.get("timer"):
+            add("blocking", "warn", "החסימה כבויה ללא הגבלת זמן", True)
+        elif b.get("blocking") == "disabled":
+            add("blocking", "ok", f"החסימה מושהית זמנית ({int(b['timer'] // 60)} דק' נותרו)")
+        else:
+            add("blocking", "ok", "החסימה פעילה")
+    except Exception as e:
+        add("blocking", "bad", f"אין חיבור ל-API של Pi-hole ({e})")
+
+    # 3. blocklists age
+    try:
+        last = ftl.call("GET", "/stats/summary").get("gravity", {}).get("last_update") or 0
+        days = (time.time() - last) / 86400 if last else 999
+        if days <= 8:
+            add("gravity", "ok", f"רשימות החסימה עדכניות (לפני {max(0, round(days))} ימים)")
+        elif fix and _may_attempt("gravity", 1):
+            bg(["pihole", "-g"])
+            af_log(f"רשימות החסימה היו בנות {round(days)} ימים והעדכון שלהן התחיל")
+            add("gravity", "ok", "רשימות החסימה מתעדכנות עכשיו", True, True)
+        else:
+            add("gravity", "warn", f"רשימות החסימה לא עודכנו {round(days)} ימים", True)
+    except Exception:
+        pass
+
+    # 4. services that should run but don't
+    down = []
+    for unit, label in detect_services():
+        if unit == "pihole-plus":
+            continue
+        active = subprocess.run(["systemctl", "is-active", "--quiet", unit + ".service"]).returncode == 0
+        if active:
+            continue
+        enabled = subprocess.run(["systemctl", "is-enabled", "--quiet", unit + ".service"]).returncode == 0
+        if not enabled:
+            continue
+        if fix and _may_attempt("svc:" + unit):
+            ok = _restart(unit)
+            af_log(f"{label} נעצר והופעל מחדש" + ("" if ok else " (ללא הצלחה)"), ok)
+            if not ok:
+                down.append(label)
+        else:
+            down.append(label)
+    if down:
+        add("services", "bad", "שירותים שלא פועלים: " + ", ".join(down), True)
+    else:
+        add("services", "ok", "כל השירותים פעילים")
+
+    # 5. failed systemd units elsewhere on the system (report only)
+    try:
+        out = subprocess.run(["systemctl", "--failed", "--plain", "--no-legend", "--no-pager"],
+                             capture_output=True, text=True, timeout=10).stdout
+        failed = [(l.split()[0][:-8] if l.split()[0].endswith(".service") else l.split()[0]) for l in out.splitlines() if l.split()]
+        if failed:
+            add("failed_units", "warn", "רכיבי מערכת שנכשלו: " + ", ".join(failed[:6]))
+        else:
+            add("failed_units", "ok", "אין רכיבי מערכת שנכשלו")
+    except Exception:
+        pass
+
+    # 6. disk space
+    st = os.statvfs("/")
+    free_pct = round(st.f_bavail / st.f_blocks * 100) if st.f_blocks else 100
+    if free_pct >= 10:
+        add("disk", "ok", f"מקום פנוי בדיסק: {free_pct}%")
+    elif fix and _may_attempt("disk", 1):
+        subprocess.run(["apt-get", "clean"], capture_output=True, timeout=120)
+        subprocess.run(["journalctl", "--vacuum-size=200M"], capture_output=True, timeout=120)
+        st = os.statvfs("/")
+        new = round(st.f_bavail / st.f_blocks * 100)
+        af_log(f"הדיסק כמעט מלא: נוקו מטמון עדכונים ויומנים ישנים ({free_pct}% → {new}% פנוי)", new > free_pct)
+        add("disk", "ok" if new >= 10 else "bad", f"מקום פנוי בדיסק: {new}%", True, new > free_pct)
+    else:
+        add("disk", "bad", f"הדיסק כמעט מלא: רק {free_pct}% פנוי", True)
+
+    # 7. clock sync (DNSSEC and HTTPS need a correct clock)
+    try:
+        r = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                           capture_output=True, text=True, timeout=5).stdout.strip()
+        if r == "yes" or r == "":
+            add("time", "ok", "שעון המערכת מסונכרן")
+        elif fix and _may_attempt("time", 1):
+            for u in ("systemd-timesyncd", "chrony", "chronyd", "ntp"):
+                subprocess.run(["systemctl", "restart", u + ".service"], capture_output=True, timeout=30)
+            af_log("השעון לא היה מסונכרן; שירות הזמן הופעל מחדש")
+            add("time", "warn", "שעון המערכת לא מסונכרן (נשלחה בקשה לסנכרון)", True, True)
+        else:
+            add("time", "warn", "שעון המערכת לא מסונכרן", True)
+    except Exception:
+        pass
+
+    # 8. memory pressure (report only)
+    mem = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":", 1)
+        mem[k] = int(v.split()[0])
+    avail_pct = mem["MemAvailable"] / mem["MemTotal"] * 100
+    swap_pct = (1 - mem.get("SwapFree", 0) / mem["SwapTotal"]) * 100 if mem.get("SwapTotal") else 0
+    if avail_pct < 10:
+        add("memory", "bad", f"הזיכרון כמעט מלא ({round(avail_pct)}% פנוי)")
+    elif swap_pct > 90 and avail_pct < 30:
+        add("memory", "warn", f"ה-Swap כמעט מלא ({round(swap_pct)}%): השרת עלול להיות איטי")
+    else:
+        add("memory", "ok", f"זיכרון תקין ({round(avail_pct)}% פנוי)")
+
+    # 9. Pi-hole's own diagnosis messages
+    try:
+        msgs = ftl.call("GET", "/info/messages").get("messages", [])
+        if msgs:
+            add("messages", "warn", f"ל-Pi-hole יש {len(msgs)} הודעות אבחון: " + "; ".join(
+                (m.get("plain") or m.get("type") or "")[:80] for m in msgs[:2]))
+        else:
+            add("messages", "ok", "אין הודעות אבחון מ-Pi-hole")
+    except Exception:
+        pass
+
+    # 10. reboot needed (never automatic)
+    if os.path.exists("/var/run/reboot-required"):
+        add("reboot", "warn", "עדכונים מחכים להפעלה מחדש של השרת", True)
+
+    _af.update(checks=checks, last_run=int(time.time()))
+    return checks
+
+
+def autofix_state():
+    st = load_state()
+    return {"enabled": af_enabled(), "last_run": _af["last_run"], "running": _af["running"],
+            "checks": _af["checks"], "log": st.get("fixlog", [])[:15]}
+
+
+def autofix_run(fix=True):
+    if not af_lock.acquire(blocking=False):
+        return autofix_state()
+    try:
+        _af["running"] = True
+        run_checks(fix=fix)
+    finally:
+        _af["running"] = False
+        af_lock.release()
+    return autofix_state()
+
+
+def autofix_fix_one(cid):
+    """Explicit repair of one item from the UI (also for issues not fixed automatically)."""
+    if cid == "blocking":
+        resume_blocking()
+        af_log("החסימה הופעלה מחדש")
+    elif cid == "reboot":
+        af_log("השרת מופעל מחדש לבקשת המשתמש")
+        threading.Timer(3, lambda: subprocess.run(["systemctl", "reboot"])).start()
+        return {"status": "rebooting"}
+    else:
+        _af["attempts"].pop(cid, None)
+        _af["attempts"].pop("svc:" + cid, None)
+        if cid == "gravity":
+            _af["attempts"].pop("gravity", None)
+    return autofix_run(fix=True)
+
+
+def autofix_set(body):
+    c = read_json(CONFIG_FILE, {})
+    c["autofix"] = bool(body.get("enabled"))
+    write_json(CONFIG_FILE, c, 0o644)
+    return autofix_state()
+
+
+def autofix_loop():
+    time.sleep(90)
+    while True:
+        try:
+            autofix_run(fix=af_enabled())
+        except Exception as e:
+            log("autofix loop error:", e)
+        time.sleep(600)
+
+
 # --------------------------------------------------------------------------- AI tools
 def t_overview():
     s = ftl.call("GET", "/stats/summary")
@@ -616,7 +864,7 @@ def t_lists():
 
 
 ACTION_TYPES = ["allow_domain", "deny_domain", "pause_blocking", "resume_blocking", "block_device",
-                "unblock_device", "update_gravity", "restart_dns"]
+                "unblock_device", "update_gravity", "restart_dns", "run_autofix"]
 
 TOOLS = [
     {"type": "function", "function": {"name": "get_overview", "description": "סיכום היום: שאילתות, חסימות, מצב חסימה, מצב השרת", "parameters": {"type": "object", "properties": {}}}},
@@ -625,6 +873,7 @@ TOOLS = [
     {"type": "function", "function": {"name": "recent_queries", "description": "שאילתות DNS אחרונות, אפשר לסנן לפי מכשיר (IP או שם), לפי חלק משם אתר, ורק חסומות", "parameters": {"type": "object", "properties": {"client": {"type": "string"}, "domain": {"type": "string"}, "blocked_only": {"type": "boolean"}, "limit": {"type": "integer"}}}}},
     {"type": "function", "function": {"name": "list_devices", "description": "המכשירים ברשת: שם, IP, יצרן, פעילות אחרונה, האם מנותק", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "server_health", "description": "מצב השרת: מעבד, זיכרון, דיסק, טמפרטורה, שירותים, עדכונים", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "run_diagnostics", "description": "מריץ את כל בדיקות האבחון (DNS, שירותים, דיסק, זיכרון, שעון, רשימות, הודעות Pi-hole) ומחזיר מה תקין ומה לא, ואת יומן התיקונים האוטומטיים", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "list_blocklists", "description": "רשימות החסימה המנויות ומספר הדומיינים בכל אחת", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "propose_action", "description": "מציע למשתמש פעולה שמשנה משהו. הפעולה לא מתבצעת עד שהמשתמש לוחץ אישור. allow_domain/deny_domain צריכים domain; pause_blocking צריך minutes; block_device צריך ip ואפשר minutes (0 = עד ביטול) ו-name; unblock_device צריך ip.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_TYPES}, "domain": {"type": "string"}, "ip": {"type": "string"}, "name": {"type": "string"}, "minutes": {"type": "integer"}, "reason": {"type": "string", "description": "הסבר קצר בעברית למה כדאי"}}, "required": ["action", "reason"]}}},
 ]
@@ -648,6 +897,9 @@ def run_tool(name, args, proposals):
         return h
     if name == "list_blocklists":
         return t_lists()
+    if name == "run_diagnostics":
+        run_checks(fix=False)
+        return autofix_state()
     if name == "propose_action":
         a = {k: args.get(k) for k in ("action", "domain", "ip", "name", "minutes", "reason") if args.get(k) is not None}
         if a.get("action") not in ACTION_TYPES:
@@ -678,6 +930,8 @@ def execute_action(a):
     if act == "restart_dns":
         bg(["pihole", "reloaddns"])
         return {"status": "started"}
+    if act == "run_autofix":
+        return autofix_run(fix=True)
     if act == "system_update":
         return run_system_update()
     raise ApiError("פעולה לא מוכרת")
@@ -793,7 +1047,9 @@ def system_prompt():
         "- כל שינוי (פתיחת/חסימת אתר, השהיית חסימה, ניתוק מכשיר, עדכון רשימות) מוצע רק דרך propose_action. "
         "המשתמש יאשר בכפתור. אל תגיד שביצעת פעולה, אלא שהצעת אותה לאישור.\n"
         "- אל תציע לפתוח אתרי פורנו, הימורים, פישינג או נוזקות.\n"
-        "- דומיינים כתוב כמו שהם באנגלית."
+        "- דומיינים כתוב כמו שהם באנגלית.\n"
+        "- כשמשהו לא עובד בשרת, הרץ run_diagnostics. אם נמצאה בעיה שאפשר לתקן, הצע run_autofix "
+        "(השרת גם מתקן בעיות נפוצות לבד כל 10 דקות)."
     )
 
 
@@ -919,6 +1175,7 @@ READ_ONLY = {
     "ai_config": lambda b: ai_config_get(),
     "ai_insight": lambda b: ai_insight(False),
     "update_log": lambda b: update_log_tail(),
+    "autofix": lambda b: autofix_state(),
 }
 MUTATING = {
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
@@ -927,6 +1184,8 @@ MUTATING = {
     "ai_test": ai_test,
     "action": lambda b: execute_action(b),
     "set_name": lambda b: set_device_name(b.get("mac"), b.get("name")),
+    "autofix_run": lambda b: autofix_fix_one(b["id"]) if b.get("id") else autofix_run(fix=True),
+    "autofix_set": autofix_set,
 }
 
 
@@ -980,10 +1239,11 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     os.makedirs(CONF_DIR, exist_ok=True)
     if not os.path.exists(CONFIG_FILE):
-        write_json(CONFIG_FILE, {"services": [], "help": "Extra systemd services for the health page, "
+        write_json(CONFIG_FILE, {"autofix": True, "services": [], "help": "Extra systemd services for the health page, "
                                  "e.g. {\"unit\": \"my-app\", \"label\": \"My app\"}"}, 0o644)
     threading.Thread(target=unblock_loop, daemon=True).start()
     threading.Thread(target=updates_loop, daemon=True).start()
+    threading.Thread(target=autofix_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

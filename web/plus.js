@@ -47,11 +47,15 @@
     const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
     return d ? T(`${d} ימים, ${h} שע'`, `${d}d ${h}h`) : T(`${h} שע', ${m} דק'`, `${h}h ${m}m`);
   }
+  // keep domains and IPs readable inside right-to-left sentences
+  const isolate = (h) => h.replace(/(^|[\s(>א-ת-])((?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?::\d+)?|\d{1,3}(?:\.\d{1,3}){3})(?=$|[\s),.?!:;<])/gi, '$1<bdi dir="ltr">$2</bdi>');
+  const textHtml = (t) => "<p>" + isolate(esc(t)) + "</p>";
   function md(text) {
     let h = esc(text);
     h = h.replace(/```([\s\S]*?)```/g, (m, c) => "<pre>" + c.trim() + "</pre>");
     h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     h = h.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+    h = isolate(h);
     const lines = h.split("\n");
     let out = "", inList = false;
     for (const ln of lines) {
@@ -248,7 +252,7 @@
         <div class="pp-hero-text"><h2>${greet} 👋</h2><p>${T("הרשת שלך מוגנת. כל הכלים במקום אחד:", "Your network is protected. Everything in one place:")}</p></div>
         <form class="pp-hero-search" autocomplete="off">
           <i class="fa-solid fa-magnifying-glass"></i>
-          <input type="text" dir="ltr" placeholder="${T("איזה אתר לא עובד? למשל: example.com", "Which site doesn't work? e.g. example.com")}" aria-label="${T("בדיקת אתר", "Check a site")}">
+          <input type="text" dir="ltr" placeholder="${T("איזה אתר לא עובד?", "Which site doesn't work?")}" aria-label="${T("בדיקת אתר", "Check a site")}">
           <button class="pp-btn pp-btn-primary" type="submit">${T("בדוק", "Check")}</button>
         </form>
         <div class="pp-quick">
@@ -365,13 +369,13 @@
         bubble("assistant", md(T("היי! אני **עוזר ה-AI** 🤖\nאני יכול לבדוק למה אתר חסום, להראות מי פעיל ברשת, לבדוק את בריאות השרת ולהציע תיקונים. כל שינוי מתבצע רק אחרי שתאשר.", "Hi! I'm **the AI assistant**. I can check why a site is blocked, see who's active and suggest fixes. Changes happen only after you confirm.")));
         sg.style.display = "";
       } else sg.style.display = "none";
-      for (const m of chat.history) if (!/^\[/.test(m.content)) bubble(m.role, m.role === "user" ? "<p>" + esc(m.content) + "</p>" : md(m.content));
+      for (const m of chat.history) if (!/^\[/.test(m.content)) bubble(m.role, m.role === "user" ? textHtml(m.content) : md(m.content));
     }
     async function send(text) {
       text = (text || "").trim(); if (!text) return;
       sg.style.display = "none";
       chat.history.push({ role: "user", content: text }); saveChat();
-      bubble("user", "<p>" + esc(text) + "</p>");
+      bubble("user", textHtml(text));
       ta.value = ""; ta.style.height = "";
       const typing = bubble("assistant", '<div class="pp-typing"><span></span><span></span><span></span></div>');
       form.querySelector("button").disabled = true;
@@ -507,9 +511,15 @@
   // ------------------------------------------------------------------ devices
   function devIcon(d) {
     const s = (d.vendor + " " + d.name).toLowerCase();
-    if (/lg |lge|webos|tv|samsung.*tv|roku|chromecast|android-?tv|bravia/.test(s)) return "fa-tv";
-    if (/iphone|ipad|android|galaxy|xiaomi|oneplus|oppo|realme|huawei|pixel|phone/.test(s)) return "fa-mobile-screen-button";
-    if (/apple|mac/.test(s)) return "fa-laptop";
+    if (/tablet|ipad|טאבלט|אייפד/.test(s)) return "fa-tablet-screen-button";
+    if (/iphone|android|galaxy|oneplus|oppo|realme|pixel|phone|טלפון|אייפון|פלאפון|נייד/.test(s)) return "fa-mobile-screen-button";
+    if (/lg |lg electronics|lge|webos|\btv\b|טלוויזיה|roku|chromecast|android-?tv|bravia|philips/.test(s)) return "fa-tv";
+    if (/xiaomi|huawei|samsung/.test(s)) return "fa-mobile-screen-button";
+    if (/laptop|macbook|מחשב נייד|לפטופ/.test(s)) return "fa-laptop";
+    if (/pc\b|desktop|מחשב|intel|asus|dell|lenovo|hewlett/.test(s)) return "fa-desktop";
+    if (/apple|mac/.test(s)) return "fa-mobile-screen-button";
+    if (/speaker|רמקול|echo|google home|nest|sonos/.test(s)) return "fa-volume-high";
+    if (/vacuum|שואב|roborock|ecovacs|irobot/.test(s)) return "fa-robot";
     if (/sony|playstation|xbox|nintendo/.test(s)) return "fa-gamepad";
     if (/raspberry|espressif|tuya|shelly|sonoff|amazon|echo|google home|nest/.test(s)) return "fa-microchip";
     if (/print|epson|hp |canon|brother/.test(s)) return "fa-print";
@@ -535,7 +545,7 @@
           <div class="pp-dev-top"><span class="pp-dev-icon"><i class="fa-solid ${devIcon(d)}"></i></span>
           <div class="pp-dev-id"><b>${esc(d.name || d.vendor || T("מכשיר לא מזוהה", "Unknown device"))} <button class="pp-rename" title="${T("תן שם למכשיר", "Rename")}" aria-label="${T("תן שם למכשיר", "Rename")}"><i class="fa-solid fa-pen"></i></button></b><span dir="ltr">${esc(d.ip)}</span></div>
           <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
-          <div class="pp-dev-meta"><span>${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
+          <div class="pp-dev-meta"><span dir="ltr">${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
           <div class="pp-dev-actions"></div></div>`);
         card.querySelector(".pp-rename").addEventListener("click", () => {
           const b = card.querySelector(".pp-dev-id b");
@@ -585,6 +595,55 @@
     const cls = p >= 90 ? "pp-bad" : p >= 75 ? "pp-warn" : "pp-good";
     return `<div class="pp-gauge ${cls}"><div class="pp-ring" style="--p:${p}"><span>${p}%</span></div><div><b><i class="fa-solid ${icon}"></i> ${label}</b><span class="pp-muted">${sub}</span></div></div>`;
   }
+  // ---- diagnostics & self-repair (shown at the top of the health panel)
+  const DIAG_EN = {
+    dns: ["DNS resolution works", "DNS server is not answering"], blocking: ["Blocking is active", "Blocking is switched off with no timer"],
+    gravity: ["Blocklists are up to date", "Blocklists are out of date"], services: ["All services are running", "Some services are not running"],
+    failed_units: ["No failed system units", "Some system units failed"], disk: ["Enough free disk space", "Disk is almost full"],
+    time: ["System clock is synchronized", "System clock is not synchronized"], memory: ["Memory is fine", "Memory is under pressure"],
+    messages: ["No Pi-hole diagnosis messages", "Pi-hole has diagnosis messages"], reboot: ["", "Updates are waiting for a reboot"],
+  };
+  const diagLabel = (ch) => (HE || !DIAG_EN[ch.id] ? ch.label : DIAG_EN[ch.id][ch.ok ? 0 : 1] || ch.label);
+  function diagHtml(af) {
+    if (!af) return "";
+    const items = af.checks || [];
+    const bad = items.filter((x) => !x.ok);
+    const fixLabel = { blocking: T("הפעל חסימה", "Enable blocking"), reboot: T("הפעל מחדש", "Reboot") };
+    const rows = items.length ? items.map((ch) => `<div class="pp-chk pp-lv-${ch.level}">
+        <i class="fa-solid ${ch.ok ? "fa-circle-check" : ch.level === "warn" ? "fa-triangle-exclamation" : "fa-circle-xmark"}"></i>
+        <span>${esc(diagLabel(ch))}${ch.fixed ? ` <b class="pp-ok">${T("· תוקן אוטומטית", "· auto-fixed")}</b>` : ""}</span>
+        ${!ch.ok && ch.fixable ? `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-fix="${esc(ch.id)}">${fixLabel[ch.id] || T("תקן", "Fix")}</button>` : ""}
+      </div>`).join("") : `<p class="pp-muted">${T("האבחון הראשון ירוץ תוך דקה-שתיים.", "The first check runs within a couple of minutes.")}</p>`;
+    const logRows = (af.log || []).slice(0, 5).map((l) => `<li><span class="pp-muted pp-small">${ago(l.t)}</span> ${l.ok ? "🔧" : "⚠️"} ${esc(l.msg)}</li>`).join("");
+    return `<div class="pp-diag"><div class="pp-diag-head">
+        <div><b><i class="fa-solid fa-stethoscope"></i> ${T("אבחון ותיקון עצמי", "Diagnostics & self-repair")}</b>
+        <span class="pp-muted pp-small">${af.last_run ? T("נבדק ", "checked ") + ago(af.last_run) : ""} · ${bad.length ? T(bad.length === 1 ? "דבר אחד לטיפול" : `${bad.length} דברים לטיפול`, `${bad.length} issue${bad.length > 1 ? "s" : ""}`) : T("הכל תקין", "all good")}</span></div>
+        <div class="pp-row"><label class="pp-switch" title="${T("בדיקה ותיקון אוטומטי כל 10 דקות", "Check and repair every 10 minutes")}"><input type="checkbox" data-af ${af.enabled ? "checked" : ""}><span></span> ${T("תיקון אוטומטי", "Auto-repair")}</label>
+        <button class="pp-btn pp-btn-primary pp-btn-sm" data-diag ${af.running ? "disabled" : ""}><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("בדוק ותקן עכשיו", "Check & fix now")}</button></div></div>
+      <div class="pp-checks">${rows}</div>
+      ${logRows ? `<details class="pp-fixlog"><summary>${T("תיקונים אחרונים", "Recent repairs")}</summary><ul>${logRows}</ul></details>` : ""}</div>`;
+  }
+  function bindDiag(root, reload) {
+    const run = root.querySelector("[data-diag]");
+    if (run) run.addEventListener("click", async () => {
+      run.disabled = true; run.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${T("בודק...", "Checking...")}`;
+      try { await api("autofix_run", {}); toast(T("האבחון הסתיים", "Diagnostics finished"), "ok"); } catch (e) { toast(e.message, "err"); }
+      reload();
+    });
+    const sw = root.querySelector("[data-af]");
+    if (sw) sw.addEventListener("change", async () => {
+      try { await api("autofix_set", { enabled: sw.checked }); toast(sw.checked ? T("תיקון אוטומטי הופעל", "Auto-repair on") : T("תיקון אוטומטי כבוי", "Auto-repair off"), "ok"); }
+      catch (e) { sw.checked = !sw.checked; toast(e.message, "err"); }
+    });
+    root.querySelectorAll("[data-fix]").forEach((b) => b.addEventListener("click", async () => {
+      const id = b.dataset.fix;
+      if (id === "reboot" && !(await confirmBox(T("להפעיל מחדש את השרת?", "Reboot the server?"), T("האינטרנט בבית ייעצר לכדקה עד שהשרת יעלה.", "Internet stops for about a minute."), T("הפעל מחדש", "Reboot"), true))) return;
+      b.disabled = true;
+      try { await api("autofix_run", { id }); toast(T("בוצע ✓", "Done ✓"), "ok"); } catch (e) { toast(e.message, "err"); }
+      reload();
+    }));
+  }
+
   function openHealth() {
     const c = el(`<div class="pp-health pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton"></div></div>`);
     const p = openPanel("health", T("בריאות השרת", "Server health"), "fa-heart-pulse", c, { wide: true });
@@ -598,8 +657,9 @@
         let html = `<div class="pp-health-top"><div><h4>${esc(h.hostname)}</h4><span class="pp-muted">${T("פועל כבר", "Up for")} ${dur(h.uptime)}${h.temp != null ? ` · 🌡️ ${h.temp}°C` : ""}</span></div>
           <span class="pp-status ${down.length ? "pp-st-bad" : "pp-st-good"}">${down.length ? T(`${down.length} שירותים לא פעילים`, `${down.length} services down`) : T("הכל תקין", "All good")}</span></div>
           <div class="pp-gauges">${gauge(T("מעבד", "CPU"), h.cpu.pct, `${T("עומס", "load")} ${h.cpu.load[0]} / ${h.cpu.cores} ${T("ליבות", "cores")}`, "fa-microchip")}
-          ${gauge(T("זיכרון", "Memory"), h.ram.pct, `${fmtBytes(h.ram.used)} / ${fmtBytes(h.ram.total)}`, "fa-memory")}
-          ${gauge(T("דיסק", "Disk"), h.disk.pct, `${fmtBytes(h.disk.used)} / ${fmtBytes(h.disk.total)}`, "fa-hard-drive")}</div>
+          ${gauge(T("זיכרון", "Memory"), h.ram.pct, `<span dir="ltr">${fmtBytes(h.ram.used)} / ${fmtBytes(h.ram.total)}</span>`, "fa-memory")}
+          ${gauge(T("דיסק", "Disk"), h.disk.pct, `<span dir="ltr">${fmtBytes(h.disk.used)} / ${fmtBytes(h.disk.total)}</span>`, "fa-hard-drive")}</div>
+          ${diagHtml(h.autofix)}
           <h5>${T("שירותים", "Services")}</h5><div class="pp-services">${h.services.map((s) => `<div class="pp-svc"><span class="pp-dot ${s.state === "active" ? "on" : s.state === "inactive" ? "off" : "bad"}"></span>${esc(s.label)}<span class="pp-muted pp-small">${s.state === "active" ? T("פעיל", "running") : esc(s.state)}</span></div>`).join("")}</div>
           <h5>${T("עדכונים ותחזוקה", "Updates & maintenance")}</h5>
           <div class="pp-maint">
@@ -613,6 +673,7 @@
             ${h.fail2ban_banned != null ? `<div class="pp-maint-row"><div><b>Fail2Ban</b><span class="pp-muted pp-small">${T("כתובות חסומות כרגע אחרי ניסיונות פריצה", "currently banned IPs")}: ${h.fail2ban_banned}</span></div></div>` : ""}
           </div><pre class="pp-log" ${u.job.running || u.job.finished ? "" : "hidden"}></pre>`;
         c.innerHTML = html;
+        bindDiag(c, load);
         c.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", async () => {
           const m = b.dataset.m;
           const conf = { update: [T("לעדכן את המערכת?", "Update system?"), T("זה יכול לקחת כמה דקות. השרת ימשיך לעבוד בזמן העדכון.", "This may take a few minutes.")],

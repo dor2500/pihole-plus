@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Pi-hole Plus demo server: serves a recorded, anonymized Pi-hole v6 web interface with fake data,
+so the UI can be previewed and screenshotted without a real Pi-hole.
+
+    python demo/demo_server.py  [--port 8799] [--data demo/data]
+
+demo/data must contain capture.json (recorded pages + API answers) and admin/ (Pi-hole's static web files).
+URL parameters on page requests: lang=he|en, theme=dark|light, open=ai|check|devices|health|settings, ask=<question>
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(HERE, "..", "web")
+LANG = {"v": "he"}
+
+
+def load(data_dir):
+    cap = json.load(open(os.path.join(data_dir, "capture.json"), encoding="utf8"))
+    blob = json.dumps(cap, ensure_ascii=False)
+    # map every LAN address that is still present to a fake one
+    seen = {}
+
+    def ip(m):
+        s = m.group(0)
+        if s not in seen:
+            seen[s] = f"192.168.1.{100 + len(seen)}"
+        return seen[s]
+    blob = re.sub(r"\b(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", ip, blob)
+    cap = json.loads(blob)
+    api = cap["api"]
+    for g, name in zip(api.get("groups", {}).get("groups", []), ["Default", "Kids", "TV devices", "Guests"]):
+        g["name"] = name
+        g["comment"] = ""
+    for d in api.get("domains", {}).get("domains", []):
+        d["unicode"] = d["domain"]
+    api["info/messages"] = {"messages": [], "took": 0.001}
+    api["info/messages/count"] = {"count": 0, "took": 0.001}
+    for s in api.get("info/sensors", {}).get("sensors", {}).get("list", []):
+        s["name"] = "coretemp"
+        for i, t in enumerate(s.get("temps", [])):
+            t["name"] = f"Core {i}"
+    return cap
+
+
+DEVICES = [
+    ("Living room TV", "LG Electronics", 14, 0, 412000), ("Mom's iPhone", "Apple, Inc.", 21, 0, 51000),
+    ("Dad's laptop", "Intel Corporate", 33, 0, 38000), ("Kids tablet", "Samsung Electronics", 45, 1, 21000),
+    ("PlayStation", "Sony Interactive Entertainment", 52, 0, 9000), ("Robot vacuum", "Beijing Roborock", 61, 0, 7600),
+    ("Kitchen speaker", "Google, Inc.", 70, 0, 15400), ("Printer", "HP Inc.", 88, 0, 900),
+    ("", "Espressif Inc.", 93, 0, 3100), ("Office PC", "ASUSTek Computer", 104, 0, 64000),
+]
+DEVICES_HE = ["טלוויזיה בסלון", "האייפון של אמא", "המחשב של אבא", "הטאבלט של הילדים", "פלייסטיישן",
+              "שואב רובוטי", "רמקול במטבח", "מדפסת", "", "מחשב בעבודה"]
+
+
+def plus_api(ep, body):
+    he = LANG["v"] == "he"
+    now = int(time.time())
+    if ep == "ping":
+        return {"ok": True, "version": "demo"}
+    if ep == "health":
+        svc = [("Pi-hole (DNS)", "active"), ("Pi-hole Plus", "active"), ("Unbound DNS", "active"),
+               ("Plex", "active"), ("שיתוף קבצים (Samba)" if he else "File sharing (Samba)", "active"),
+               ("Tailscale VPN", "active"), ("SSH", "active"), ("Fail2Ban", "active"), ("Docker", "active")]
+        return {"hostname": "pihole", "cpu": {"load": [0.42, 0.5, 0.47], "cores": 4, "pct": 11},
+                "ram": {"total": 8 * 2**30, "used": int(3.1 * 2**30), "pct": 39},
+                "swap": {"total": 2**31, "used": 2**27}, "disk": {"total": 250 * 10**9, "used": 31 * 10**9, "pct": 13},
+                "temp": 41.0, "uptime": 21 * 86400 + 5 * 3600, "services": [{"unit": l, "label": l, "state": s} for l, s in svc],
+                "updates": {"count": 3, "checked": now - 3600, "packages": ["curl", "openssl", "tzdata"],
+                            "job": {"running": False, "started": 0, "finished": 0, "ok": None}},
+                "reboot_required": False, "fail2ban_banned": 2,
+                "autofix": {"enabled": True, "last_run": now - 240, "checks": [
+                    {"id": "dns", "level": "ok", "ok": True, "label": "פענוח DNS עובד" if he else "DNS resolution works"},
+                    {"id": "gravity", "level": "ok", "ok": True, "label": "רשימות החסימה עדכניות (לפני יומיים)" if he else "Blocklists are fresh (2 days old)"},
+                    {"id": "services", "level": "ok", "ok": True, "label": "כל השירותים פעילים" if he else "All services are running"},
+                    {"id": "disk", "level": "ok", "ok": True, "label": "מקום פנוי בדיסק: 87%" if he else "Free disk space: 87%"},
+                    {"id": "failed_units", "level": "ok", "ok": True, "label": "אין רכיבי מערכת שנכשלו" if he else "No failed system units"},
+                    {"id": "time", "level": "ok", "ok": True, "label": "שעון המערכת מסונכרן" if he else "System clock is synchronized"},
+                    {"id": "memory", "level": "warn", "ok": False, "fixable": False, "label": "ה-Swap כמעט מלא (92%): השרת עלול להיות איטי" if he else "Swap is almost full (92%): the server may be slow"}],
+                    "log": [{"t": now - 3 * 86400, "ok": True, "msg": "Plex הופעל מחדש אחרי שנעצר" if he else "Restarted Plex after it stopped"},
+                            {"t": now - 6 * 86400, "ok": True, "msg": "רשימות החסימה היו בנות 11 ימים ועודכנו" if he else "Blocklists were 11 days old and were updated"}]}}
+    if ep == "devices":
+        out = []
+        for i, (name, vendor, last_ip, blocked, q) in enumerate(DEVICES):
+            out.append({"ip": f"192.168.1.{last_ip}", "ips": [f"192.168.1.{last_ip}"], "name": DEVICES_HE[i] if he else name,
+                        "mac": "02:00:00:00:00:%02x" % (i + 1), "vendor": vendor, "last": now - (i * 400 if i < 6 else 7200),
+                        "queries": q, "blocked": bool(blocked), "until": now + 1800 if blocked else 0})
+        out.sort(key=lambda x: (not x["blocked"], -x["last"]))
+        return {"devices": out}
+    if ep == "check_domain":
+        d = (body.get("domain") or "").lower().replace("https://", "").replace("http://", "").split("/")[0]
+        if re.search(r"ad|track|doubleclick|metric|telemetry|analytics", d):
+            return {"domain": d, "verdict": "blocked", "rules": [], "lists": [
+                {"address": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "comment": "", "type": "block", "enabled": True, "id": 1, "match": d}]}
+        return {"domain": d, "verdict": "clean", "lists": [], "rules": []}
+    if ep in ("ai_config", "ai_config_set"):
+        names = {"llm7": "LLM7 (ללא מפתח)", "pollinations": "Pollinations (ללא מפתח, איטי)", "gemini": "Google Gemini", "groq": "Groq",
+                 "cerebras": "Cerebras", "mistral": "Mistral", "openrouter": "OpenRouter", "github": "GitHub Models",
+                 "sambanova": "SambaNova", "cohere": "Cohere", "huggingface": "Hugging Face", "nvidia": "NVIDIA NIM",
+                 "custom": "שרת מותאם (OpenAI-compatible)"}
+        order = ["gemini", "groq", "cerebras", "mistral", "openrouter", "github", "sambanova", "cohere", "huggingface", "nvidia", "custom", "llm7", "pollinations"]
+        provs = {k: {"name": v, "signup": "https://example.com", "keyless": k in ("llm7", "pollinations"), "default_model": "default",
+                     "model": "", "has_key": k in ("gemini", "groq"), "key_hint": "…a1b2" if k in ("gemini", "groq") else "",
+                     "ready": k in ("gemini", "groq", "llm7", "pollinations")} for k, v in names.items()}
+        return {"mode": "auto", "providers": provs, "order": order, "chain": ["gemini", "groq", "llm7", "pollinations"],
+                "custom": {"url": "", "model": ""}, "last": "gemini"}
+    if ep in ("ai_insight", "ai_insight_refresh"):
+        return {"at": now, "text": (
+            "🟢 השרת יציב: עומס נמוך, 41°C ו-21 ימי פעילות רצופים.\n"
+            "🛡️ נחסמו היום 581 בקשות (1.9%), רובן פרסומות ומעקב מהטלוויזיה בסלון.\n"
+            "📱 הטאבלט של הילדים מנותק כרגע ויחזור לאינטרנט בעוד 30 דקות.\n"
+            "💡 יש 3 עדכוני מערכת ממתינים: כדאי להתקין אותם הלילה.") if he else (
+            "🟢 Server is healthy: low load, 41°C, 21 days of uptime.\n"
+            "🛡️ 581 requests blocked today (1.9%), mostly ads and tracking from the living-room TV.\n"
+            "📱 The kids tablet is cut off right now and comes back online in 30 minutes.\n"
+            "💡 3 system updates are pending; worth installing tonight.")}
+    if ep == "ai_chat":
+        time.sleep(0.6)
+        if he:
+            reply = ("בדקתי את **ads.example-tv.com**:\n- הוא חסום ברשימה **StevenBlack** (פרסומות ומעקב).\n"
+                     "- ב-24 השעות האחרונות הטלוויזיה בסלון ניסתה לגשת אליו 214 פעמים.\n\n"
+                     "זה דומיין של פרסומות, אז לא כדאי לפתוח אותו. אם אפליקציה בטלוויזיה לא נטענת, אפשר להשהות חסימה ל-5 דקות כדי לבדוק:")
+            reason = "בדיקה זמנית אם החסימה היא מה שעוצר את האפליקציה"
+        else:
+            reply = ("I checked **ads.example-tv.com**:\n- It is blocked by the **StevenBlack** list (ads & tracking).\n"
+                     "- The living-room TV tried to reach it 214 times in the last 24 hours.\n\n"
+                     "It's an ad domain, so I don't recommend allowing it. If a TV app won't load, pause blocking for 5 minutes to test:")
+            reason = "A temporary test to see if blocking is what stops the app"
+        return {"reply": reply, "provider": "Google Gemini", "tools": ["check_domain", "recent_queries"],
+                "actions": [{"id": "a1", "action": "pause_blocking", "minutes": 5, "reason": reason}]}
+    if ep in ("action", "set_name", "autofix_run", "autofix_set"):
+        return {"status": "ok"}
+    if ep == "ai_test":
+        return {"ok": True, "provider": "Google Gemini", "reply": "כן" if he else "Yes"}
+    if ep == "update_log":
+        return {"job": {"running": False, "finished": 0}, "lines": []}
+    return {"error": "unknown endpoint"}
+
+
+class Handler(SimpleHTTPRequestHandler):
+    cap = None
+    data_dir = None
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, obj):
+        raw = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def send_page(self, name, qs):
+        html = self.cap["pages"][name]
+        lang = qs.get("lang", ["he"])[0]
+        LANG["v"] = lang
+        seed = ("<script>try{localStorage.setItem('pp_lang',%s);localStorage.setItem('pp_theme',%s);sessionStorage.clear();}catch(e){}</script>"
+                % (json.dumps(lang), json.dumps(qs.get("theme", ["dark"])[0])))
+        after = "<style>.pp-sheet,.pp-overlay,.pp-toast{transition:none!important;animation:none!important}</style>"
+        if qs.get("open"):
+            after += "<script>addEventListener('load',()=>setTimeout(()=>{location.hash='';var P=window.PiholePlus;var t=%s;" \
+                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings}[t];f&&f();" \
+                     "var q=%s;if(q&&t==='ai')setTimeout(()=>{var a=document.querySelector('.pp-chat textarea');a.value=q;" \
+                     "a.form.requestSubmit();},400);},300));</script>" % (
+                         json.dumps(qs["open"][0]), json.dumps(qs.get("domain", ["ads.example-tv.com"])[0]), json.dumps(qs.get("ask", [""])[0]))
+        html = html.replace("<head>", "<head>" + seed, 1).replace("</body>", after + "</body>", 1)
+        raw = html.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        p = u.path
+        if p in ("/", "/admin", "/admin/", "/admin/index"):
+            return self.send_page("index", qs)
+        pages = {"/admin/queries": "queries", "/admin/groups/lists": "lists", "/admin/network": "network",
+                 "/admin/settings/system": "settings-system", "/admin/login": "login"}
+        if p in pages:
+            return self.send_page(pages[p], qs)
+        if p == "/admin/plus/api":
+            body = json.loads(qs.get("d", ["{}"])[0] or "{}")
+            return self.send_json(plus_api(qs.get("ep", [""])[0], body))
+        if p.startswith("/api/"):
+            key = p[5:].rstrip("/")
+            if "blocked=true" in u.query and key + "@blocked" in self.cap["api"]:
+                key += "@blocked"
+            return self.send_json(self.cap["api"].get(key, {"took": 0.001}))
+        if p.startswith("/admin/plus/") and not p.startswith("/admin/plus/fonts/"):
+            local = os.path.join(WEB, p[len("/admin/plus/"):])
+        else:
+            local = os.path.join(self.data_dir, "admin", p[len("/admin/"):]) if p.startswith("/admin/") else None
+        if local and os.path.isfile(local):
+            ctype = self.guess_type(local)
+            data = open(local, "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self.send_error(404)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8799)
+    ap.add_argument("--data", default=os.path.join(HERE, "data"))
+    a = ap.parse_args()
+    Handler.data_dir = a.data
+    Handler.cap = load(a.data)
+    print(f"demo on http://127.0.0.1:{a.port}/admin/", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

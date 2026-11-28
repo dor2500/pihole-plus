@@ -1,3 +1,5 @@
 web/fonts/
 *.tgz
 __pycache__/
+demo/data/
+shots-tmp/

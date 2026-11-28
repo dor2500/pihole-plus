@@ -1,115 +1,134 @@
-<div dir="rtl">
-
 # Pi-hole Plus
 
-**ממשק בעברית, עיצוב מודרני ועוזר AI ל-Pi-hole v6.**
+**A modern look, an AI assistant and self-repair for the Pi-hole v6 web interface, with a full Hebrew (RTL) translation.**
 
-Pi-hole Plus מתלבש על ממשק הניהול הרגיל של Pi-hole ומוסיף לו:
+[עברית](README.he.md) · [Install](#install) · [Features](#features) · [AI providers](#ai-assistant-providers) · [Security](#security--privacy)
 
-- 🇮🇱 **תרגום מלא לעברית** עם כיוון מימין לשמאל (אפשר לחזור לאנגלית בלחיצה).
-- 🎨 **עיצוב חדש**: מצב כהה ובהיר, גופן Heebo, כרטיסים מעוגלים וכרטיסי סטטיסטיקה צבעוניים. עובד גם בטלפון.
-- 🤖 **עוזר AI** שעונה על שאלות על הרשת עם נתונים אמיתיים מהשרת: "למה האתר הזה לא עובד?", "איזה מכשיר הכי פעיל?", "יש משהו חשוד?". הוא יכול להציע פעולות (לפתוח אתר, לנתק מכשיר, להשהות חסימה), והן מתבצעות **רק אחרי שאתה מאשר**.
-- 🔍 **"למה האתר חסום?"**: מראה בדיוק באיזו רשימה או חוק אתר נחסם, עם כפתור לפתוח או לחסום.
-- 📱 **מכשירים בבית**: כל המכשירים ברשת לפי יצרן ופעילות. אפשר לתת להם שמות ולנתק אינטרנט למכשיר ל-30 דקות, לשעה או עד שתחבר מחדש (מתחבר אוטומטית בסוף הזמן).
-- ❤️ **בריאות השרת**: מעבד, זיכרון, דיסק, טמפרטורה, מצב השירותים, ועדכוני מערכת בלחיצה.
-- 📊 **לוח בקרה משופר**: חיפוש אתר מהיר, השהיית חסימה ל-5/30/60 דקות ותובנות AI יומיות.
-- 🔁 **שורד עדכונים**: אחרי עדכון של Pi-hole, התוספת מוחזרת אוטומטית.
+![Dashboard (Hebrew, dark)](docs/screenshots/dashboard-he.png)
 
-## התקנה
+Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how Pi-hole blocks changes. You log in the same way, and it adds a new theme, new tools and an AI assistant that works with your real Pi-hole data. It re-applies itself automatically after Pi-hole updates.
 
-דרישות: Pi-hole **v6** (על Debian, Ubuntu, Raspberry Pi OS או דומה), systemd, python3 ו-curl.
+## Features
+
+- 🎨 **Modern theme**: dark and light modes, the Heebo font, rounded cards, gradient stat tiles and a phone-friendly layout.
+- 🌐 **Hebrew or English**: a full right-to-left Hebrew translation of the Pi-hole interface, switchable with one click in the top bar.
+- 🤖 **AI assistant**: ask *"why doesn't this site load?"*, *"which device is the most active?"* or *"anything suspicious today?"*. It looks up live data from your Pi-hole (queries, lists, devices, server health) before answering. It can **propose** actions such as allowing a site, cutting a device off or pausing blocking, and nothing happens until you press *Confirm*.
+- 🩺 **Diagnostics & self-repair**: every 10 minutes it checks DNS resolution, services, blocklist age, disk space, memory, the clock, failed system units and Pi-hole's own diagnosis messages, and **fixes what it safely can**: it restarts a stopped DNS server or service, updates stale blocklists, frees disk space and re-syncs the clock. Every repair is logged. You can also run it on demand, or turn auto-repair off.
+- 🔍 **Why is it blocked?**: type a site and see exactly which list or rule blocks it, with one-click allow or block.
+- 📱 **Home devices**: every device on the network, with its maker and last activity. You can name devices and cut a device's internet for 30 minutes, an hour or until you say so; it reconnects automatically when the time is up.
+- ❤️ **Server health**: CPU, memory, disk, temperature, running services and one-click system updates.
+- 📊 **Better dashboard**: a quick site check, pause buttons (5/30/60 minutes) and daily AI insights about your network.
+
+| AI assistant | Diagnostics & self-repair | Why is it blocked? |
+|---|---|---|
+| ![AI assistant](docs/screenshots/ai-en.png) | ![Server health](docs/screenshots/health-en.png) | ![Domain check](docs/screenshots/check-he.png) |
+
+| Light theme, English | Home devices |
+|---|---|
+| ![Dashboard, light](docs/screenshots/dashboard-en-light.png) | ![Devices](docs/screenshots/devices-he.png) |
+
+On a phone:
+
+| Dashboard | AI chat | Devices | Health |
+|---|---|---|---|
+| ![](docs/screenshots/mobile-dashboard-he.jpg) | ![](docs/screenshots/mobile-ai-he.jpg) | ![](docs/screenshots/mobile-devices-he.jpg) | ![](docs/screenshots/mobile-health-en.jpg) |
+
+*All screenshots use made-up demo data.*
+
+## Install
+
+Requirements: **Pi-hole v6** on Debian, Ubuntu, Raspberry Pi OS or similar, with systemd, python3 (3.8+) and curl.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dor2500/pihole-plus/main/install.sh | sudo bash
 ```
 
-או מתוך עותק מקומי:
+Or from a clone:
 
 ```bash
 git clone https://github.com/dor2500/pihole-plus.git
 cd pihole-plus && sudo ./install.sh
 ```
 
-בסיום פותחים את `http://<כתובת-השרת>/admin/` ומתחברים כרגיל עם סיסמת Pi-hole.
+Then open `http://<your-pi-hole>/admin/` and log in as usual. The interface starts in Hebrew; press **EN** in the top bar for English.
 
-אפשרויות התקנה:
-- `--keep-theme`: לא להחליף את ערכת הבסיס של Pi-hole ל-`default-dark` ולפריסה ברוחב מלא.
-- `--no-fonts`: לא להוריד את הגופן Heebo (ישמש גופן המערכת).
+Installer options:
 
-**עדכון:** מריצים שוב את פקודת ההתקנה. ההגדרות ומפתחות ה-AI נשמרים.
-
-**הסרה:**
-```bash
-sudo /opt/pihole-plus/uninstall.sh          # משאיר הגדרות ב-/etc/pihole-plus
-sudo /opt/pihole-plus/uninstall.sh --purge  # מוחק גם הגדרות ומפתחות
-```
-ההסרה מחברת מחדש מכשירים שנותקו ומחזירה את ממשק Pi-hole המקורי.
-
-## עוזר ה-AI: ספקים
-
-העוזר עובד **מיד אחרי ההתקנה, בלי מפתח ובלי הרשמה**, דרך ספקים חינמיים ללא מפתח. הם איטיים ומוגבלים יותר, ולכן מומלץ להוסיף מפתח חינמי אחד לפחות ב"הגדרות Pi-hole Plus".
-
-| ספק | מפתח | הערות |
-|---|---|---|
-| LLM7 | לא צריך | מגבלת שימוש חינמית לדקה |
-| Pollinations | לא צריך | תשובה אחת ל-45 שניות |
-| Google Gemini | חינמי | מומלץ: מהיר ואיכותי בעברית |
-| Groq | חינמי | מהיר מאוד |
-| Cerebras | חינמי | |
-| Mistral | חינמי | |
-| OpenRouter | חינמי | מודלים עם `:free` |
-| GitHub Models | חינמי | טוקן של GitHub |
-| SambaNova, Cohere, Hugging Face, NVIDIA | חינמי/ניסיון | |
-| שרת מותאם | אופציונלי | כל שרת תואם OpenAI (למשל Ollama או LM Studio ברשת) |
-
-במצב **אוטומטי** (ברירת המחדל) העוזר מנסה קודם את הספקים שהוספת להם מפתח, ואם אחד נכשל או הגיע למגבלה הוא עובר לבא בתור. לכל ספק אפשר לקבוע מודל משלו.
-
-## אבטחה ופרטיות
-
-- כל הכלים החדשים זמינים **רק למי שמחובר ל-Pi-hole**. הדפדפן פונה לדף `/admin/plus/api` ש-Pi-hole מגיש רק אחרי התחברות, עם בדיקת CSRF. הדף מעביר את הבקשה לשירות מקומי שמאזין רק ל-`127.0.0.1:8095`, עם טוקן משותף.
-- מפתחות ה-AI נשמרים רק בשרת (`/etc/pihole-plus/ai.json`, הרשאות 600) ולא נשלחים לדפדפן.
-- כששואלים את העוזר, נתוני הרשת הרלוונטיים (שמות אתרים, שמות וכתובות של מכשירים, סטטיסטיקה) נשלחים לספק ה-AI שנבחר. בחלק מהמסלולים החינמיים הספק רשאי להשתמש בהם לשיפור המודלים. מי שלא רוצה בכך יכול להשתמש ב"שרת מותאם" מקומי.
-- שום פעולה לא מתבצעת בלי לחיצה על "אשר ובצע".
-
-## ניתוק אינטרנט למכשיר: איך זה עובד
-
-המכשיר משויך לקבוצת Pi-hole בשם `pihole-plus-no-internet` שחוסמת כל דומיין, ובסיום מוחזר לקבוצות שהיו לו קודם. זה עובד רק על מכשירים שמשתמשים ב-Pi-hole כ-DNS. מכשיר עם DNS מוצפן משלו (DNS מאובטח בדפדפן, Private Relay של Apple, DNS קבוע באפליקציה) יכול לעקוף את החסימה.
-
-## קבצים והגדרות
-
-| נתיב | תוכן |
+| Option | Effect |
 |---|---|
-| `/opt/pihole-plus` | קבצי התוכנה |
-| `/etc/pihole-plus/ai.json` | ספקי AI, מפתחות ומודלים |
-| `/etc/pihole-plus/state.json` | מכשירים מנותקים ושמות מכשירים |
-| `/etc/pihole-plus/config.json` | שירותים נוספים לדף בריאות השרת, למשל `{"services": [{"unit": "my-app", "label": "האפליקציה שלי"}]}` |
-| `/var/www/html/admin/plus` | קבצי הממשק (מוחזרים אוטומטית אחרי עדכון) |
+| `--keep-theme` | Don't switch Pi-hole's base theme to `default-dark` and full-width layout |
+| `--no-fonts` | Don't download the Heebo web font (the system font is used) |
 
-שירותים: `pihole-plus` (השרת המקומי), `pihole-plus-apply.path` ו-`pihole-plus-apply.timer` (החזרת הממשק אחרי עדכונים).
-יומן: `journalctl -u pihole-plus -f`
+**Update:** run the install command again. Settings and AI keys are kept.
 
-## פתרון בעיות
-
-- **הממשק נראה כמו Pi-hole רגיל:** `sudo /opt/pihole-plus/apply.sh` ואז רענון קשיח בדפדפן (Ctrl+F5).
-- **"שירות Pi-hole Plus לא זמין":** `sudo systemctl restart pihole-plus`, ובדיקה ב-`journalctl -u pihole-plus`.
-- **העוזר עונה "הגעת למגבלת השימוש":** הוסף מפתח חינמי (Gemini או Groq) בהגדרות.
-
-## רישיון
-
-MIT. זה פרויקט עצמאי שאינו קשור ל-Pi-hole LLC. Pi-hole הוא סימן מסחרי של Pi-hole LLC.
-
-</div>
-
----
-
-## English
-
-**Pi-hole Plus** adds a full Hebrew (RTL) translation, a modern dark/light theme and new tools to the **Pi-hole v6** web interface: an AI assistant that answers questions using live data from your Pi-hole and proposes actions you confirm, a "why is this site blocked?" checker, per-device internet cut-off with timers, a server health page with one-click updates, and a better dashboard. It re-applies itself automatically after Pi-hole updates.
+**Uninstall:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dor2500/pihole-plus/main/install.sh | sudo bash
+sudo /opt/pihole-plus/uninstall.sh          # keeps settings in /etc/pihole-plus
+sudo /opt/pihole-plus/uninstall.sh --purge  # also deletes settings and AI keys
 ```
 
-The AI assistant works out of the box through keyless providers (LLM7, Pollinations). Add a free key (Gemini, Groq, Cerebras, Mistral, OpenRouter, GitHub Models, …) or any OpenAI-compatible endpoint in *Pi-hole Plus settings* for better answers; in *auto* mode it falls back from one provider to the next. Use the EN button in the top bar for the English interface.
+Uninstalling reconnects any device that was cut off and restores the stock Pi-hole interface.
 
-Uninstall with `sudo /opt/pihole-plus/uninstall.sh [--purge]`. MIT licensed; not affiliated with Pi-hole LLC.
+## AI assistant providers
+
+The assistant **works right after install, with no key and no sign-up**, through keyless providers. Those are slower and rate-limited, so adding at least one free key in *Pi-hole Plus settings* is recommended.
+
+| Provider | Key | Notes |
+|---|---|---|
+| LLM7 | not needed | free per-minute allowance |
+| Pollinations | not needed | one reply every 45 seconds |
+| Google Gemini | free | recommended: fast and good in Hebrew; uses the `gemini-flash-latest` alias |
+| Groq | free | very fast |
+| Cerebras | free | |
+| Mistral | free tier | |
+| OpenRouter | free | `:free` models |
+| GitHub Models | free | a GitHub token |
+| SambaNova, Cohere, Hugging Face, NVIDIA NIM | free / trial | |
+| Custom server | optional | any OpenAI-compatible endpoint, e.g. Ollama or LM Studio on your network |
+
+In **auto** mode (the default) it tries the providers you added a key for first. If one fails or hits its limit, it moves on to the next one and skips a rate-limited provider for a minute. You can set the model for each provider.
+
+## Security & privacy
+
+- **Login required:** all new tools are only available to logged-in Pi-hole users. The browser calls `/admin/plus/api`, a Lua page that Pi-hole serves only after login and that checks the CSRF token. That page forwards the request with a shared token to a local service listening on `127.0.0.1:8095` only.
+- **Keys stay on the server:** AI keys are stored only in `/etc/pihole-plus/ai.json` (mode 600) and are never sent to the browser.
+- **What the AI provider sees:** when you ask the assistant something, the relevant network data (domain names, device names and addresses, statistics) is sent to the AI provider you chose. Some free tiers may use prompts to improve their models. If that's not OK for you, use a local *custom server*.
+- **Confirmation for changes:** the assistant can't change anything by itself. Every change needs a click on *Confirm*. Automatic self-repair only does safe maintenance: restarting services, updating lists, cleaning caches and syncing the clock. It never reboots on its own.
+
+## How cutting a device off works
+
+The device is moved into a Pi-hole group, `pihole-plus-no-internet`, whose only rule blocks every domain. When you reconnect it, its original groups are restored. This only works for devices that use Pi-hole for DNS: a device with its own encrypted DNS (browser *Secure DNS*, Apple *Private Relay*, hard-coded DNS) can get around it.
+
+## Files
+
+| Path | What |
+|---|---|
+| `/opt/pihole-plus` | program files |
+| `/etc/pihole-plus/ai.json` | AI providers, keys and models |
+| `/etc/pihole-plus/state.json` | cut-off devices, device names, repair log |
+| `/etc/pihole-plus/config.json` | `autofix` on/off, extra services for the health page, e.g. `{"services": [{"unit": "my-app", "label": "My app"}]}` |
+| `/var/www/html/admin/plus` | web files (re-applied automatically after Pi-hole updates) |
+
+Services: `pihole-plus` (the local backend), plus `pihole-plus-apply.path` and `pihole-plus-apply.timer` (re-apply after updates). Logs: `journalctl -u pihole-plus -f`
+
+## Troubleshooting
+
+- **It looks like plain Pi-hole:** run `sudo /opt/pihole-plus/apply.sh`, then hard-refresh the browser (Ctrl+F5).
+- **"Pi-hole Plus service unavailable":** run `sudo systemctl restart pihole-plus` and check `journalctl -u pihole-plus`.
+- **The assistant says the free limit was reached:** add a free key (Gemini or Groq) in the settings.
+
+## Development
+
+The `demo/` folder has a demo server that serves a recorded, anonymized Pi-hole interface with fake data, so you can work on the UI and take the screenshots above without a real Pi-hole:
+
+```bash
+python demo/demo_server.py          # http://127.0.0.1:8799/admin/?lang=en&open=ai
+python demo/screenshots.py          # desktop screenshots with headless Chrome
+```
+
+The demo data (`demo/data/`) is not in the repository because it contains Pi-hole's own web files. Record your own from a Pi-hole with an anonymizing capture script.
+
+## License
+
+MIT. This is an independent project, not affiliated with Pi-hole LLC; Pi-hole is a registered trademark of Pi-hole LLC.
