@@ -135,7 +135,15 @@ def plus_api(ep, body):
             reason = "A temporary test to see if blocking is what stops the app"
         return {"reply": reply, "provider": "Google Gemini", "tools": ["check_domain", "recent_queries"],
                 "actions": [{"id": "a1", "action": "pause_blocking", "minutes": 5, "reason": reason}]}
-    if ep in ("action", "set_name", "autofix_run", "autofix_set"):
+    if ep == "events":
+        return {"events": [
+            {"t": now - 900, "ok": True, "kind": "schedule", "msg": "זמן שינה: האינטרנט של הטאבלט של הילדים נותק (21:30–07:00)" if he else "Bedtime: internet cut for Kids tablet (21:30–07:00)"},
+            {"t": now - 3 * 86400, "ok": True, "kind": "repair", "msg": "Plex נעצר והופעל מחדש" if he else "Plex had stopped and was restarted"},
+            {"t": now - 6 * 86400, "ok": True, "kind": "repair", "msg": "רשימות החסימה היו בנות 11 ימים והעדכון שלהן התחיל" if he else "Blocklists were 11 days old; update started"}]}
+    if ep in ("schedules", "schedule_set", "schedule_delete"):
+        return {"schedules": [{"id": "s1", "ip": "192.168.1.45", "name": "Kids tablet", "start": "21:30", "end": "07:00",
+                               "days": [6, 0, 1, 2, 3], "enabled": True, "active": True}]}
+    if ep in ("action", "set_name", "autofix_run", "autofix_set", "power"):
         return {"status": "ok"}
     if ep == "ai_test":
         return {"ok": True, "provider": "Google Gemini", "reply": "כן" if he else "Yes"}
@@ -168,7 +176,7 @@ class Handler(SimpleHTTPRequestHandler):
         after = "<style>.pp-sheet,.pp-overlay,.pp-toast{transition:none!important;animation:none!important}</style>"
         if qs.get("open"):
             after += "<script>addEventListener('load',()=>setTimeout(()=>{location.hash='';var P=window.PiholePlus;var t=%s;" \
-                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings}[t];f&&f();" \
+                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
                      "var q=%s;if(q&&t==='ai')setTimeout(()=>{var a=document.querySelector('.pp-chat textarea');a.value=q;" \
                      "a.form.requestSubmit();},400);},300));</script>" % (
                          json.dumps(qs["open"][0]), json.dumps(qs.get("domain", ["ads.example-tv.com"])[0]), json.dumps(qs.get("ask", [""])[0]))

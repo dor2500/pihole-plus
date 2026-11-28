@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF_DIR = "/etc/pihole-plus"
@@ -29,13 +29,13 @@ UPDATE_LOG = "/var/log/pihole-plus-update.log"
 FTL = "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # OpenAI-compatible chat endpoints. "keyless" providers work without any sign-up.
 PROVIDERS = {
-    "llm7": {"name": "LLM7 (ללא מפתח)", "url": "https://api.llm7.io/v1/chat/completions", "model": "default",
+    "llm7": {"name": "LLM7", "url": "https://api.llm7.io/v1/chat/completions", "model": "default",
              "keyless": True, "signup": "https://token.llm7.io"},
-    "pollinations": {"name": "Pollinations (ללא מפתח, איטי)", "url": "https://text.pollinations.ai/openai",
+    "pollinations": {"name": "Pollinations", "url": "https://text.pollinations.ai/openai",
                      "model": "openai", "keyless": True, "signup": "https://enter.pollinations.ai"},
     "gemini": {"name": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                "model": "gemini-flash-latest", "signup": "https://aistudio.google.com/apikey"},
@@ -57,21 +57,23 @@ PROVIDERS = {
                     "model": "openai/gpt-oss-120b", "signup": "https://huggingface.co/settings/tokens"},
     "nvidia": {"name": "NVIDIA NIM", "url": "https://integrate.api.nvidia.com/v1/chat/completions",
                "model": "meta/llama-3.3-70b-instruct", "signup": "https://build.nvidia.com"},
-    "custom": {"name": "שרת מותאם (OpenAI-compatible)", "url": "", "model": "", "signup": ""},
+    "custom": {"name": "Custom (OpenAI-compatible)", "url": "", "model": "", "signup": ""},
 }
 # Order tried in "auto" mode: providers you added a key for first, then the keyless ones.
 AUTO_ORDER = ["gemini", "groq", "cerebras", "mistral", "openrouter", "github", "sambanova", "cohere",
-              "huggingface", "nvidia", "custom", "llm7", "pollinations"]
+              "huggingface", "nvidia", "custom", "pollinations", "llm7"]
 
 # Services shown on the health page when they exist on this machine.
 KNOWN_SERVICES = [
-    ("pihole-FTL", "Pi-hole (DNS)"), ("pihole-plus", "Pi-hole Plus"), ("unbound", "Unbound DNS"),
-    ("cloudflared", "Cloudflared"), ("plexmediaserver", "Plex"), ("jellyfin", "Jellyfin"), ("emby-server", "Emby"),
-    ("smbd", "שיתוף קבצים (Samba)"), ("nfs-server", "NFS"), ("tailscaled", "Tailscale VPN"),
-("openvpn", "OpenVPN"), ("ssh", "SSH"), ("sshd", "SSH"), ("fail2ban", "Fail2Ban"),
-    ("docker", "Docker"), ("nginx", "Nginx"), ("apache2", "Apache"), ("lighttpd", "Lighttpd"),
-    ("rustdesk", "RustDesk"), ("xrdp", "שולחן עבודה מרוחק (xrdp)"), ("transmission-daemon", "Transmission"),
-    ("qbittorrent-nox", "qBittorrent"),
+    ("pihole-FTL", "Pi-hole (DNS)", "Pi-hole (DNS)"), ("pihole-plus", "Pi-hole Plus", "Pi-hole Plus"),
+    ("unbound", "Unbound DNS", "Unbound DNS"), ("cloudflared", "Cloudflared", "Cloudflared"),
+    ("plexmediaserver", "Plex", "Plex"), ("jellyfin", "Jellyfin", "Jellyfin"), ("emby-server", "Emby", "Emby"),
+    ("smbd", "שיתוף קבצים (Samba)", "File sharing (Samba)"), ("nfs-server", "NFS", "NFS"),
+    ("tailscaled", "Tailscale VPN", "Tailscale VPN"), ("openvpn", "OpenVPN", "OpenVPN"),
+    ("ssh", "SSH", "SSH"), ("sshd", "SSH", "SSH"), ("fail2ban", "Fail2Ban", "Fail2Ban"), ("docker", "Docker", "Docker"),
+    ("nginx", "Nginx", "Nginx"), ("apache2", "Apache", "Apache"), ("lighttpd", "Lighttpd", "Lighttpd"),
+    ("rustdesk", "RustDesk", "RustDesk"), ("xrdp", "שולחן עבודה מרוחק (xrdp)", "Remote desktop (xrdp)"),
+    ("transmission-daemon", "Transmission", "Transmission"), ("qbittorrent-nox", "qBittorrent", "qBittorrent"),
 ]
 _services_cache = {"list": None, "at": 0}
 
@@ -89,15 +91,16 @@ def detect_services():
                  if len(l.split()) > 1 and l.split()[0].endswith(".service")
                  and (l.split()[1] in ("enabled", "enabled-runtime", "alias") or l.split()[0][:-8] in running)}
     found, seen = [], set()
-    for unit, label in KNOWN_SERVICES:
+    for unit, he, en in KNOWN_SERVICES:
         if unit in installed:
-            if label in seen:
+            if en in seen:
                 continue
-            seen.add(label)
-            found.append((unit, label))
+            seen.add(en)
+            found.append((unit, he, en))
     for extra in read_json(CONFIG_FILE, {}).get("services", []):
         if isinstance(extra, dict) and extra.get("unit"):
-            found.append((str(extra["unit"]), str(extra.get("label") or extra["unit"])))
+            lab = str(extra.get("label") or extra["unit"])
+            found.append((str(extra["unit"]), lab, str(extra.get("label_en") or lab)))
     _services_cache.update(list=found, at=time.time())
     return found
 
@@ -116,6 +119,15 @@ BLOCKED_STATUSES = {
 }
 
 state_lock = threading.Lock()
+_tl = threading.local()  # per-request UI language, set from the X-Lang header
+
+
+def lang():
+    return getattr(_tl, "lang", "he")
+
+
+def L(he, en):
+    return en if lang() == "en" else he
 
 
 def log(*a):
@@ -255,13 +267,13 @@ def health():
     disk_free = st.f_bavail * st.f_frsize
     up = float(open("/proc/uptime").read().split()[0])
     svc = detect_services()
-    res = subprocess.run(["systemctl", "is-active", *[n + ".service" for n, _ in svc]],
+    res = subprocess.run(["systemctl", "is-active", *[n + ".service" for n, _, _ in svc]],
                          capture_output=True, text=True)
     states = res.stdout.split()
     services = []
-    for i, (unit, label) in enumerate(svc):
+    for i, (unit, he, en) in enumerate(svc):
         s = states[i] if i < len(states) else "unknown"
-        services.append({"unit": unit, "label": label, "state": s})
+        services.append({"unit": unit, "label": L(he, en), "state": s})
     banned = None
     try:
         f2b = subprocess.run(["fail2ban-client", "status", "sshd"], capture_output=True, text=True, timeout=5)
@@ -343,7 +355,7 @@ def ensure_block_group():
             gid = g["id"]
     if gid is None:
         r = ftl.call("POST", "/groups", {"name": BLOCK_GROUP, "enabled": True,
-                                          "comment": "Pi-hole Plus: מכשירים שהאינטרנט שלהם מנותק"})
+                                          "comment": "Pi-hole Plus: devices whose internet is cut off"})
         gid = r["groups"][0]["id"]
     regs = ftl.call("GET", "/domains/deny/regex").get("domains", [])
     mine = [d for d in regs if d.get("comment") == BLOCK_REGEX_COMMENT]
@@ -370,11 +382,11 @@ def find_client(ip):
 IP_RE = re.compile(r"^[0-9a-fA-F:.]{3,45}$")
 
 
-def block_device(ip, minutes=0, name=""):
+def block_device(ip, minutes=0, name="", schedule=None):
     if not IP_RE.match(ip or ""):
-        raise ApiError("כתובת IP לא תקינה")
+        raise ApiError(L("כתובת IP לא תקינה", "Invalid IP address"))
     if ip in ("127.0.0.1", "::1") or ip in own_ips():
-        raise ApiError("אי אפשר לנתק את השרת עצמו")
+        raise ApiError(L("אי אפשר לנתק את השרת עצמו", "You can't cut off the server itself"))
     with state_lock:
         st = load_state()
         gid = ensure_block_group()
@@ -386,8 +398,8 @@ def block_device(ip, minutes=0, name=""):
                 "prev_comment": existing.get("comment") if existing else None,
             }
         st["blocked"][ip].update(until=int(time.time() + minutes * 60) if minutes else 0,
-                                 name=name, since=int(time.time()))
-        comment = f"Pi-hole Plus: מנותק ({name})" if name else "Pi-hole Plus: מנותק"
+                                 name=name, since=int(time.time()), schedule=schedule)
+        comment = f"Pi-hole Plus: cut off ({name})" if name else "Pi-hole Plus: cut off"
         if existing:
             ftl.call("PUT", "/clients/" + q(ip), {"groups": [gid], "comment": comment})
         else:
@@ -396,10 +408,19 @@ def block_device(ip, minutes=0, name=""):
     return {"status": "blocked", "ip": ip, "until": st["blocked"][ip]["until"]}
 
 
-def unblock_device(ip):
+def unblock_device(ip, by_schedule=False):
     with state_lock:
         st = load_state()
         info = st["blocked"].pop(ip, None)
+        if info and info.get("schedule") and not by_schedule:
+            # reconnected by hand during bedtime: leave this window alone until it ends
+            for sc in st.get("schedules", []):
+                if sc["id"] == info["schedule"]:
+                    now = datetime.now()
+                    end = now.replace(hour=int(sc["end"][:2]), minute=int(sc["end"][3:]), second=0, microsecond=0)
+                    if end <= now:
+                        end = end.replace(day=now.day) + timedelta(days=1)
+                    sc["skip_until"] = int(end.timestamp())
         existing = find_client(ip)
         if info and info.get("existed") and existing:
             ftl.call("PUT", "/clients/" + q(ip), {"groups": info.get("prev_groups") or [0],
@@ -413,7 +434,7 @@ def unblock_device(ip):
 def set_device_name(mac, name):
     mac = (mac or "").lower().strip()
     if not re.match(r"^[0-9a-f:]{11,17}$|^ip-", mac):
-        raise ApiError("מזהה מכשיר לא תקין")
+        raise ApiError(L("מזהה מכשיר לא תקין", "Invalid device id"))
     name = (name or "").strip()[:40]
     with state_lock:
         st = load_state()
@@ -464,6 +485,7 @@ def devices():
             "mac": d.get("hwaddr", ""), "vendor": d.get("macVendor") or "",
             "last": int(last), "queries": d.get("numQueries", 0),
             "blocked": bool(blocked), "until": (blocked or {}).get("until", 0),
+            "by_schedule": bool((blocked or {}).get("schedule")),
         })
     out.sort(key=lambda x: (not x["blocked"], -x["last"]))
     return {"devices": out}
@@ -478,7 +500,7 @@ def clean_domain(d):
     d = re.sub(r"^[a-z]+://", "", d)
     d = d.split("/")[0].split("?")[0].split(":")[0].strip(".")
     if not DOMAIN_RE.match(d):
-        raise ApiError("שם אתר לא תקין")
+        raise ApiError(L("שם אתר לא תקין", "Invalid site name"))
     return d
 
 
@@ -526,7 +548,7 @@ def add_domain_rule(domain, kind):
     d = clean_domain(domain)
     groups = normal_group_ids()
     path = "/domains/allow/exact" if kind == "allow" else "/domains/deny/exact"
-    comment = "נוסף דרך Pi-hole Plus"
+    comment = "Added by Pi-hole Plus"
     try:
         ftl.call("POST", path, {"domain": d, "comment": comment, "groups": groups, "enabled": True})
     except ApiError as e:
@@ -558,6 +580,25 @@ def bg(cmd):
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+# --------------------------------------------------------------------------- events log
+def af_log(he, en, ok=True, kind="repair"):
+    """Event log shown in the bell menu and the health panel (stored in both languages)."""
+    with state_lock:
+        st = load_state()
+        st.setdefault("fixlog", []).insert(0, {"t": int(time.time()), "ok": ok, "msg": he, "msg_en": en, "kind": kind})
+        st["fixlog"] = st["fixlog"][:60]
+        save_state(st)
+    log("event:", en)
+
+
+def events(limit=30):
+    out = []
+    for e in load_state().get("fixlog", [])[:limit]:
+        out.append({"t": e["t"], "ok": e.get("ok", True), "kind": e.get("kind", "repair"),
+                    "msg": L(e.get("msg", ""), e.get("msg_en") or e.get("msg", ""))})
+    return out
+
+
 # --------------------------------------------------------------------------- diagnostics & self-repair
 _af = {"checks": [], "last_run": 0, "running": False, "attempts": {}}
 af_lock = threading.Lock()
@@ -565,15 +606,6 @@ af_lock = threading.Lock()
 
 def af_enabled():
     return bool(read_json(CONFIG_FILE, {}).get("autofix", True))
-
-
-def af_log(msg, ok=True):
-    with state_lock:
-        st = load_state()
-        st.setdefault("fixlog", []).insert(0, {"t": int(time.time()), "ok": ok, "msg": msg})
-        st["fixlog"] = st["fixlog"][:40]
-        save_state(st)
-    log("autofix:", msg)
 
 
 def _may_attempt(key, per_hour=3):
@@ -610,82 +642,86 @@ def _restart(unit, wait=4):
 
 
 def run_checks(fix=False):
-    """Run every health check; when fix is True, try to repair what failed and re-check it."""
+    """Run every health check; when fix is True, repair what failed (safely) and re-check it."""
     checks = []
 
-    def add(cid, level, label, fixable=False, fixed=None):
-        checks.append({"id": cid, "level": level, "ok": level == "ok", "label": label,
+    def add(cid, level, he, en, fixable=False, fixed=None):
+        checks.append({"id": cid, "level": level, "ok": level == "ok", "he": he, "en": en,
                        "fixable": fixable, "fixed": fixed})
 
     # 1. DNS answers
     if _dns_ok():
-        add("dns", "ok", "פענוח DNS עובד")
+        add("dns", "ok", "פענוח DNS עובד", "DNS resolution works")
     elif fix and _may_attempt("dns"):
         ok = _restart("pihole-FTL", 6) and _dns_ok()
-        af_log("שרת ה-DNS לא ענה והופעל מחדש" + ("" if ok else ", אבל עדיין לא עונה"), ok)
-        add("dns", "ok" if ok else "bad", "ה-DNS תוקן (הופעל מחדש)" if ok else "שרת ה-DNS לא עונה", True, ok)
+        af_log("שרת ה-DNS לא ענה והופעל מחדש" + ("" if ok else ", אבל עדיין לא עונה"),
+               "The DNS server stopped answering and was restarted" + ("" if ok else ", but it still doesn't answer"), ok)
+        add("dns", "ok" if ok else "bad", "ה-DNS תוקן (הופעל מחדש)" if ok else "שרת ה-DNS לא עונה",
+            "DNS fixed (restarted)" if ok else "The DNS server is not answering", True, ok)
     else:
-        add("dns", "bad", "שרת ה-DNS לא עונה לשאילתות", True)
+        add("dns", "bad", "שרת ה-DNS לא עונה לשאילתות", "The DNS server is not answering", True)
 
     # 2. blocking switched off without a timer (could be on purpose, so only offer a fix)
     try:
         b = ftl.call("GET", "/dns/blocking")
         if b.get("blocking") == "disabled" and not b.get("timer"):
-            add("blocking", "warn", "החסימה כבויה ללא הגבלת זמן", True)
+            add("blocking", "warn", "החסימה כבויה ללא הגבלת זמן", "Blocking is switched off with no timer", True)
         elif b.get("blocking") == "disabled":
-            add("blocking", "ok", f"החסימה מושהית זמנית ({int(b['timer'] // 60)} דק' נותרו)")
+            m = int(b["timer"] // 60)
+            add("blocking", "ok", f"החסימה מושהית זמנית ({m} דק' נותרו)", f"Blocking is paused ({m} min left)")
         else:
-            add("blocking", "ok", "החסימה פעילה")
+            add("blocking", "ok", "החסימה פעילה", "Blocking is active")
     except Exception as e:
-        add("blocking", "bad", f"אין חיבור ל-API של Pi-hole ({e})")
+        add("blocking", "bad", f"אין חיבור ל-API של Pi-hole ({e})", f"Can't reach the Pi-hole API ({e})")
 
     # 3. blocklists age
     try:
         last = ftl.call("GET", "/stats/summary").get("gravity", {}).get("last_update") or 0
         days = (time.time() - last) / 86400 if last else 999
+        d = max(0, round(days))
         if days <= 8:
-            add("gravity", "ok", f"רשימות החסימה עדכניות (לפני {max(0, round(days))} ימים)")
+            add("gravity", "ok", f"רשימות החסימה עדכניות (לפני {d} ימים)", f"Blocklists are up to date ({d} days old)")
         elif fix and _may_attempt("gravity", 1):
             bg(["pihole", "-g"])
-            af_log(f"רשימות החסימה היו בנות {round(days)} ימים והעדכון שלהן התחיל")
-            add("gravity", "ok", "רשימות החסימה מתעדכנות עכשיו", True, True)
+            af_log(f"רשימות החסימה היו בנות {d} ימים והעדכון שלהן התחיל", f"Blocklists were {d} days old; update started")
+            add("gravity", "ok", "רשימות החסימה מתעדכנות עכשיו", "Blocklists are updating now", True, True)
         else:
-            add("gravity", "warn", f"רשימות החסימה לא עודכנו {round(days)} ימים", True)
+            add("gravity", "warn", f"רשימות החסימה לא עודכנו {d} ימים", f"Blocklists not updated for {d} days", True)
     except Exception:
         pass
 
     # 4. services that should run but don't
-    down = []
-    for unit, label in detect_services():
+    down_he, down_en = [], []
+    for unit, he, en in detect_services():
         if unit == "pihole-plus":
             continue
-        active = subprocess.run(["systemctl", "is-active", "--quiet", unit + ".service"]).returncode == 0
-        if active:
+        if subprocess.run(["systemctl", "is-active", "--quiet", unit + ".service"]).returncode == 0:
             continue
-        enabled = subprocess.run(["systemctl", "is-enabled", "--quiet", unit + ".service"]).returncode == 0
-        if not enabled:
+        if subprocess.run(["systemctl", "is-enabled", "--quiet", unit + ".service"]).returncode != 0:
             continue
         if fix and _may_attempt("svc:" + unit):
             ok = _restart(unit)
-            af_log(f"{label} נעצר והופעל מחדש" + ("" if ok else " (ללא הצלחה)"), ok)
-            if not ok:
-                down.append(label)
-        else:
-            down.append(label)
-    if down:
-        add("services", "bad", "שירותים שלא פועלים: " + ", ".join(down), True)
+            af_log(f"{he} נעצר והופעל מחדש" + ("" if ok else " (ללא הצלחה)"),
+                   f"{en} had stopped and was restarted" + ("" if ok else " (failed)"), ok)
+            if ok:
+                continue
+        down_he.append(he)
+        down_en.append(en)
+    if down_he:
+        add("services", "bad", "שירותים שלא פועלים: " + ", ".join(down_he), "Services not running: " + ", ".join(down_en), True)
     else:
-        add("services", "ok", "כל השירותים פעילים")
+        add("services", "ok", "כל השירותים פעילים", "All services are running")
 
     # 5. failed systemd units elsewhere on the system (report only)
     try:
         out = subprocess.run(["systemctl", "--failed", "--plain", "--no-legend", "--no-pager"],
                              capture_output=True, text=True, timeout=10).stdout
-        failed = [(l.split()[0][:-8] if l.split()[0].endswith(".service") else l.split()[0]) for l in out.splitlines() if l.split()]
+        failed = [(l.split()[0][:-8] if l.split()[0].endswith(".service") else l.split()[0])
+                  for l in out.splitlines() if l.split()]
         if failed:
-            add("failed_units", "warn", "רכיבי מערכת שנכשלו: " + ", ".join(failed[:6]))
+            add("failed_units", "warn", "רכיבי מערכת שנכשלו: " + ", ".join(failed[:6]), "Failed system units: " + ", ".join(failed[:6]))
         else:
-            add("failed_units", "ok", "אין רכיבי מערכת שנכשלו")
+            add("failed_units", "ok", "אין רכיבי מערכת שנכשלו", "No failed system units")
     except Exception:
         pass
 
@@ -693,30 +729,31 @@ def run_checks(fix=False):
     st = os.statvfs("/")
     free_pct = round(st.f_bavail / st.f_blocks * 100) if st.f_blocks else 100
     if free_pct >= 10:
-        add("disk", "ok", f"מקום פנוי בדיסק: {free_pct}%")
+        add("disk", "ok", f"מקום פנוי בדיסק: {free_pct}%", f"Free disk space: {free_pct}%")
     elif fix and _may_attempt("disk", 1):
         subprocess.run(["apt-get", "clean"], capture_output=True, timeout=120)
         subprocess.run(["journalctl", "--vacuum-size=200M"], capture_output=True, timeout=120)
         st = os.statvfs("/")
         new = round(st.f_bavail / st.f_blocks * 100)
-        af_log(f"הדיסק כמעט מלא: נוקו מטמון עדכונים ויומנים ישנים ({free_pct}% → {new}% פנוי)", new > free_pct)
-        add("disk", "ok" if new >= 10 else "bad", f"מקום פנוי בדיסק: {new}%", True, new > free_pct)
+        af_log(f"הדיסק כמעט מלא: נוקו מטמון עדכונים ויומנים ישנים ({free_pct}% → {new}% פנוי)",
+               f"Disk almost full: cleaned update cache and old logs ({free_pct}% → {new}% free)", new > free_pct)
+        add("disk", "ok" if new >= 10 else "bad", f"מקום פנוי בדיסק: {new}%", f"Free disk space: {new}%", True, new > free_pct)
     else:
-        add("disk", "bad", f"הדיסק כמעט מלא: רק {free_pct}% פנוי", True)
+        add("disk", "bad", f"הדיסק כמעט מלא: רק {free_pct}% פנוי", f"Disk almost full: only {free_pct}% free", True)
 
     # 7. clock sync (DNSSEC and HTTPS need a correct clock)
     try:
         r = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
                            capture_output=True, text=True, timeout=5).stdout.strip()
-        if r == "yes" or r == "":
-            add("time", "ok", "שעון המערכת מסונכרן")
+        if r in ("yes", ""):
+            add("time", "ok", "שעון המערכת מסונכרן", "System clock is synchronized")
         elif fix and _may_attempt("time", 1):
             for u in ("systemd-timesyncd", "chrony", "chronyd", "ntp"):
                 subprocess.run(["systemctl", "restart", u + ".service"], capture_output=True, timeout=30)
-            af_log("השעון לא היה מסונכרן; שירות הזמן הופעל מחדש")
-            add("time", "warn", "שעון המערכת לא מסונכרן (נשלחה בקשה לסנכרון)", True, True)
+            af_log("השעון לא היה מסונכרן; שירות הזמן הופעל מחדש", "The clock was not synchronized; time service restarted")
+            add("time", "warn", "שעון המערכת לא מסונכרן (נשלחה בקשה לסנכרון)", "Clock not synchronized (re-sync requested)", True, True)
         else:
-            add("time", "warn", "שעון המערכת לא מסונכרן", True)
+            add("time", "warn", "שעון המערכת לא מסונכרן", "System clock is not synchronized", True)
     except Exception:
         pass
 
@@ -725,38 +762,37 @@ def run_checks(fix=False):
     for line in open("/proc/meminfo"):
         k, v = line.split(":", 1)
         mem[k] = int(v.split()[0])
-    avail_pct = mem["MemAvailable"] / mem["MemTotal"] * 100
-    swap_pct = (1 - mem.get("SwapFree", 0) / mem["SwapTotal"]) * 100 if mem.get("SwapTotal") else 0
-    if avail_pct < 10:
-        add("memory", "bad", f"הזיכרון כמעט מלא ({round(avail_pct)}% פנוי)")
-    elif swap_pct > 90 and avail_pct < 30:
-        add("memory", "warn", f"ה-Swap כמעט מלא ({round(swap_pct)}%): השרת עלול להיות איטי")
+    avail = round(mem["MemAvailable"] / mem["MemTotal"] * 100)
+    swap = round((1 - mem.get("SwapFree", 0) / mem["SwapTotal"]) * 100) if mem.get("SwapTotal") else 0
+    if avail < 10:
+        add("memory", "bad", f"הזיכרון כמעט מלא ({avail}% פנוי)", f"Memory almost full ({avail}% free)")
+    elif swap > 90 and avail < 30:
+        add("memory", "warn", f"ה-Swap כמעט מלא ({swap}%): השרת עלול להיות איטי", f"Swap almost full ({swap}%): the server may be slow")
     else:
-        add("memory", "ok", f"זיכרון תקין ({round(avail_pct)}% פנוי)")
+        add("memory", "ok", f"זיכרון תקין ({avail}% פנוי)", f"Memory is fine ({avail}% free)")
 
     # 9. Pi-hole's own diagnosis messages
     try:
         msgs = ftl.call("GET", "/info/messages").get("messages", [])
         if msgs:
-            add("messages", "warn", f"ל-Pi-hole יש {len(msgs)} הודעות אבחון: " + "; ".join(
-                (m.get("plain") or m.get("type") or "")[:80] for m in msgs[:2]))
+            txt = "; ".join((m.get("plain") or m.get("type") or "")[:80] for m in msgs[:2])
+            add("messages", "warn", f"ל-Pi-hole יש {len(msgs)} הודעות אבחון: {txt}", f"Pi-hole has {len(msgs)} diagnosis message(s): {txt}")
         else:
-            add("messages", "ok", "אין הודעות אבחון מ-Pi-hole")
+            add("messages", "ok", "אין הודעות אבחון מ-Pi-hole", "No Pi-hole diagnosis messages")
     except Exception:
         pass
 
     # 10. reboot needed (never automatic)
     if os.path.exists("/var/run/reboot-required"):
-        add("reboot", "warn", "עדכונים מחכים להפעלה מחדש של השרת", True)
+        add("reboot", "warn", "עדכונים מחכים להפעלה מחדש של השרת", "Updates are waiting for a server reboot", True)
 
     _af.update(checks=checks, last_run=int(time.time()))
     return checks
 
 
 def autofix_state():
-    st = load_state()
     return {"enabled": af_enabled(), "last_run": _af["last_run"], "running": _af["running"],
-            "checks": _af["checks"], "log": st.get("fixlog", [])[:15]}
+            "checks": [dict(c, label=L(c["he"], c["en"])) for c in _af["checks"]], "log": events(15)}
 
 
 def autofix_run(fix=True):
@@ -775,16 +811,12 @@ def autofix_fix_one(cid):
     """Explicit repair of one item from the UI (also for issues not fixed automatically)."""
     if cid == "blocking":
         resume_blocking()
-        af_log("החסימה הופעלה מחדש")
+        af_log("החסימה הופעלה מחדש", "Blocking was turned back on")
     elif cid == "reboot":
-        af_log("השרת מופעל מחדש לבקשת המשתמש")
-        threading.Timer(3, lambda: subprocess.run(["systemctl", "reboot"])).start()
-        return {"status": "rebooting"}
+        return power("reboot")
     else:
-        _af["attempts"].pop(cid, None)
-        _af["attempts"].pop("svc:" + cid, None)
-        if cid == "gravity":
-            _af["attempts"].pop("gravity", None)
+        for k in (cid, "svc:" + cid, "gravity"):
+            _af["attempts"].pop(k, None)
     return autofix_run(fix=True)
 
 
@@ -803,6 +835,106 @@ def autofix_loop():
         except Exception as e:
             log("autofix loop error:", e)
         time.sleep(600)
+
+
+# --------------------------------------------------------------------------- power
+def power(what):
+    if what not in ("reboot", "shutdown"):
+        raise ApiError(L("פעולה לא מוכרת", "Unknown action"))
+    if what == "reboot":
+        af_log("השרת מופעל מחדש לבקשת המשתמש", "Server reboot requested by the user", kind="power")
+    else:
+        af_log("השרת כובה לבקשת המשתמש", "Server shutdown requested by the user", kind="power")
+    threading.Timer(3, lambda: subprocess.run(["systemctl", "reboot" if what == "reboot" else "poweroff"])).start()
+    return {"status": "rebooting" if what == "reboot" else "shutting_down"}
+
+
+# --------------------------------------------------------------------------- bedtime schedules
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _mins(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def schedule_active(s, now=None):
+    """True while the schedule window is on. Windows may cross midnight (e.g. 21:30-07:00)."""
+    now = now or datetime.now()
+    cur = now.hour * 60 + now.minute
+    start, end = _mins(s["start"]), _mins(s["end"])
+    today, yesterday = now.weekday(), (now.weekday() - 1) % 7
+    days = s.get("days") or list(range(7))
+    if start < end:
+        return today in days and start <= cur < end
+    return (today in days and cur >= start) or (yesterday in days and cur < end)
+
+
+def schedules():
+    st = load_state()
+    out = []
+    for s in st.get("schedules", []):
+        out.append(dict(s, active=bool(s.get("enabled", True)) and schedule_active(s)))
+    return {"schedules": out}
+
+
+def schedule_set(body):
+    ip = (body.get("ip") or "").strip()
+    if not IP_RE.match(ip):
+        raise ApiError(L("כתובת IP לא תקינה", "Invalid IP address"))
+    start, end = str(body.get("start", "")), str(body.get("end", ""))
+    if not TIME_RE.match(start) or not TIME_RE.match(end) or start == end:
+        raise ApiError(L("שעות לא תקינות", "Invalid times"))
+    days = sorted({int(d) for d in body.get("days", list(range(7))) if 0 <= int(d) <= 6}) or list(range(7))
+    with state_lock:
+        st = load_state()
+        lst = st.setdefault("schedules", [])
+        sid = body.get("id") or f"s{int(time.time() * 1000)}"
+        item = {"id": sid, "ip": ip, "name": (body.get("name") or "")[:40], "start": start, "end": end,
+                "days": days, "enabled": bool(body.get("enabled", True))}
+        lst[:] = [x for x in lst if x["id"] != sid] + [item]
+        save_state(st)
+    schedule_tick()
+    return schedules()
+
+
+def schedule_delete(body):
+    sid = body.get("id")
+    with state_lock:
+        st = load_state()
+        st["schedules"] = [x for x in st.get("schedules", []) if x["id"] != sid]
+        save_state(st)
+    for ip, info in list(load_state().get("blocked", {}).items()):
+        if info.get("schedule") == sid:
+            unblock_device(ip)
+    return schedules()
+
+
+def schedule_tick():
+    st = load_state()
+    blocked = st.get("blocked", {})
+    now = time.time()
+    for s in st.get("schedules", []):
+        on = s.get("enabled", True) and schedule_active(s) and s.get("skip_until", 0) < now
+        info = blocked.get(s["ip"])
+        if on and not info:
+            block_device(s["ip"], 0, s.get("name") or "", schedule=s["id"])
+            af_log(f"זמן שינה: האינטרנט של {s.get('name') or s['ip']} נותק ({s['start']}–{s['end']})",
+                   f"Bedtime: internet cut for {s.get('name') or s['ip']} ({s['start']}–{s['end']})", kind="schedule")
+        elif not on and info and info.get("schedule") == s["id"]:
+            unblock_device(s["ip"], by_schedule=True)
+            af_log(f"זמן שינה הסתיים: {s.get('name') or s['ip']} חזר לאינטרנט",
+                   f"Bedtime over: {s.get('name') or s['ip']} is back online", kind="schedule")
+
+
+def schedule_loop():
+    time.sleep(20)
+    while True:
+        try:
+            schedule_tick()
+        except Exception as e:
+            log("schedule loop error:", e)
+        time.sleep(30)
 
 
 # --------------------------------------------------------------------------- AI tools
@@ -864,18 +996,19 @@ def t_lists():
 
 
 ACTION_TYPES = ["allow_domain", "deny_domain", "pause_blocking", "resume_blocking", "block_device",
-                "unblock_device", "update_gravity", "restart_dns", "run_autofix"]
+                "unblock_device", "update_gravity", "restart_dns", "run_autofix", "reboot_server"]
 
 TOOLS = [
-    {"type": "function", "function": {"name": "get_overview", "description": "סיכום היום: שאילתות, חסימות, מצב חסימה, מצב השרת", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "get_top", "description": "הכי נפוצים היום", "parameters": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["blocked_domains", "allowed_domains", "clients", "blocked_clients"]}, "count": {"type": "integer"}}, "required": ["kind"]}}},
-    {"type": "function", "function": {"name": "check_domain", "description": "בודק אם אתר חסום ולמה: באילו רשימות ובאילו חוקים הוא מופיע", "parameters": {"type": "object", "properties": {"domain": {"type": "string"}}, "required": ["domain"]}}},
-    {"type": "function", "function": {"name": "recent_queries", "description": "שאילתות DNS אחרונות, אפשר לסנן לפי מכשיר (IP או שם), לפי חלק משם אתר, ורק חסומות", "parameters": {"type": "object", "properties": {"client": {"type": "string"}, "domain": {"type": "string"}, "blocked_only": {"type": "boolean"}, "limit": {"type": "integer"}}}}},
-    {"type": "function", "function": {"name": "list_devices", "description": "המכשירים ברשת: שם, IP, יצרן, פעילות אחרונה, האם מנותק", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "server_health", "description": "מצב השרת: מעבד, זיכרון, דיסק, טמפרטורה, שירותים, עדכונים", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "run_diagnostics", "description": "מריץ את כל בדיקות האבחון (DNS, שירותים, דיסק, זיכרון, שעון, רשימות, הודעות Pi-hole) ומחזיר מה תקין ומה לא, ואת יומן התיקונים האוטומטיים", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "list_blocklists", "description": "רשימות החסימה המנויות ומספר הדומיינים בכל אחת", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "propose_action", "description": "מציע למשתמש פעולה שמשנה משהו. הפעולה לא מתבצעת עד שהמשתמש לוחץ אישור. allow_domain/deny_domain צריכים domain; pause_blocking צריך minutes; block_device צריך ip ואפשר minutes (0 = עד ביטול) ו-name; unblock_device צריך ip.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_TYPES}, "domain": {"type": "string"}, "ip": {"type": "string"}, "name": {"type": "string"}, "minutes": {"type": "integer"}, "reason": {"type": "string", "description": "הסבר קצר בעברית למה כדאי"}}, "required": ["action", "reason"]}}},
+    {"type": "function", "function": {"name": "get_overview", "description": "Today's summary: queries, blocked, blocking state, server state", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "get_top", "description": "Top items today", "parameters": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["blocked_domains", "allowed_domains", "clients", "blocked_clients"]}, "count": {"type": "integer"}}, "required": ["kind"]}}},
+    {"type": "function", "function": {"name": "check_domain", "description": "Whether a domain is blocked and why: which lists and rules match it", "parameters": {"type": "object", "properties": {"domain": {"type": "string"}}, "required": ["domain"]}}},
+    {"type": "function", "function": {"name": "recent_queries", "description": "Recent DNS queries; filter by device (IP or name), part of a domain, blocked only", "parameters": {"type": "object", "properties": {"client": {"type": "string"}, "domain": {"type": "string"}, "blocked_only": {"type": "boolean"}, "limit": {"type": "integer"}}}}},
+    {"type": "function", "function": {"name": "list_devices", "description": "Devices on the network: name, IP, maker, last activity, cut off or not", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "server_health", "description": "Server state: CPU, memory, disk, temperature, services, updates", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "run_diagnostics", "description": "Runs all diagnostics (DNS, services, disk, memory, clock, lists, Pi-hole messages) and returns what is OK, what is not, and the self-repair log", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "list_blocklists", "description": "Subscribed blocklists and how many domains each has", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "list_schedules", "description": "Bedtime schedules that cut devices off at set hours", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "propose_action", "description": "Proposes a change to the user; nothing happens until they press Confirm. allow_domain/deny_domain need domain; pause_blocking needs minutes; block_device needs ip, optional minutes (0 = until reconnected) and name; unblock_device needs ip; reboot_server only when really needed.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_TYPES}, "domain": {"type": "string"}, "ip": {"type": "string"}, "name": {"type": "string"}, "minutes": {"type": "integer"}, "reason": {"type": "string", "description": "short reason, in the user's language"}}, "required": ["action", "reason"]}}},
 ]
 
 
@@ -897,17 +1030,23 @@ def run_tool(name, args, proposals):
         return h
     if name == "list_blocklists":
         return t_lists()
+    if name == "list_schedules":
+        return schedules()
     if name == "run_diagnostics":
         run_checks(fix=False)
         return autofix_state()
     if name == "propose_action":
-        a = {k: args.get(k) for k in ("action", "domain", "ip", "name", "minutes", "reason") if args.get(k) is not None}
-        if a.get("action") not in ACTION_TYPES:
-            return {"error": "unknown action"}
-        a["id"] = f"a{len(proposals) + 1}_{int(time.time())}"
-        proposals.append(a)
-        return {"status": "shown to user, waiting for their confirmation"}
+        return add_proposal(args, proposals)
     return {"error": "unknown tool"}
+
+
+def add_proposal(args, proposals):
+    a = {k: args.get(k) for k in ("action", "domain", "ip", "name", "minutes", "reason") if args.get(k) is not None}
+    if a.get("action") not in ACTION_TYPES:
+        return {"error": "unknown action"}
+    a["id"] = f"a{len(proposals) + 1}_{int(time.time())}"
+    proposals.append(a)
+    return {"status": "shown to user, waiting for their confirmation"}
 
 
 def execute_action(a):
@@ -926,15 +1065,21 @@ def execute_action(a):
         return unblock_device(a.get("ip", ""))
     if act == "update_gravity":
         bg(["pihole", "-g"])
+        af_log("עדכון רשימות החסימה התחיל", "Blocklist update started", kind="action")
         return {"status": "started"}
     if act == "restart_dns":
-        bg(["pihole", "reloaddns"])
+        bg(["pihole", "restartdns"])
+        af_log("שרת ה-DNS הופעל מחדש", "DNS server restarted", kind="action")
         return {"status": "started"}
     if act == "run_autofix":
         return autofix_run(fix=True)
     if act == "system_update":
         return run_system_update()
-    raise ApiError("פעולה לא מוכרת")
+    if act == "reboot_server":
+        return power("reboot")
+    if act == "shutdown_server":
+        return power("shutdown")
+    raise ApiError(L("פעולה לא מוכרת", "Unknown action"))
 
 
 # --------------------------------------------------------------------------- AI client
@@ -965,14 +1110,36 @@ def provider_chain(c):
     return [n for n in AUTO_ORDER if provider_ready(c, n)]
 
 
+def is_keyless(c, name):
+    return bool(PROVIDERS[name].get("keyless")) and not c["keys"].get(name)
+
+
 class ProviderError(ApiError):
-    pass
+    def __init__(self, msg, retry_after=0):
+        super().__init__(msg)
+        self.retry_after = retry_after
 
 
-def _call_provider(c, name, messages, tools, max_tokens):
+# When a provider's main model is overloaded, try this lighter one before giving up on the provider.
+FALLBACK_MODELS = {"gemini": "gemini-flash-lite-latest", "groq": "llama-3.1-8b-instant"}
+
+
+_use_fallback_until = {}  # provider -> time until which its lighter model is used (main model was down/slow)
+
+
+def _call_provider(c, name, messages, tools, max_tokens, model=None):
     p = PROVIDERS[name]
     url = c["custom"].get("url") if name == "custom" else p["url"]
-    model = (c["custom"].get("model") if name == "custom" else c["models"].get(name)) or p["model"] or "default"
+    user_model = c["custom"].get("model") if name == "custom" else c["models"].get(name)
+    if not model and not user_model and _use_fallback_until.get(name, 0) > time.time():
+        model = FALLBACK_MODELS.get(name)
+    model = model or user_model or p["model"] or "default"
+    fb = FALLBACK_MODELS.get(name) if not user_model and model != FALLBACK_MODELS.get(name) else None
+
+    def try_fallback():
+        _use_fallback_until[name] = time.time() + 600
+        log("AI", name, "main model failed; using", fb, "for 10 minutes")
+        return _call_provider(c, name, messages, tools, max_tokens, model=fb)
     key = c["keys"].get(name)
     body = {"model": model, "messages": messages, "temperature": 0.3, "max_tokens": max_tokens}
     if name == "gemini":
@@ -984,22 +1151,33 @@ def _call_provider(c, name, messages, tools, max_tokens):
         headers["Authorization"] = f"Bearer {key}"
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=60 if p.get("keyless") else 25) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        log("AI", name, e.code, e.read().decode(errors="replace")[:300])
+        txt = e.read().decode(errors="replace")[:400]
+        log("AI", name, e.code, txt[:200])
         if e.code in (402, 429):
-            _cooldown[name] = time.time() + 60
-            raise ProviderError(f"{p['name']}: הגעת למגבלת השימוש החינמית לרגע זה")
+            m = re.search(r"(?:retry[_ ]after\D{0,4}|[Rr]etry (?:in|after) )(\d+)", txt)
+            wait = int(m.group(1)) if m else 60
+            _cooldown[name] = time.time() + min(wait, 86400)
+            raise ProviderError(L(f"{p['name']}: הגיע למגבלת השימוש החינמית", f"{p['name']}: free limit reached"), wait)
         if e.code in (401, 403):
-            raise ProviderError(f"{p['name']}: המפתח נדחה")
-        raise ProviderError(f"{p['name']}: שגיאה {e.code}")
+            raise ProviderError(L(f"{p['name']}: המפתח נדחה", f"{p['name']}: key rejected"))
+        if e.code >= 500 or e.code == 404:
+            if fb:
+                return try_fallback()
+            _cooldown[name] = time.time() + 60  # overloaded or down: skip it for a minute
+        raise ProviderError(L(f"{p['name']}: שגיאה {e.code}", f"{p['name']}: error {e.code}"))
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise ProviderError(f"{p['name']}: אין חיבור ({getattr(e, 'reason', e)})")
+        log("AI", name, model, "no answer:", getattr(e, "reason", e))
+        if fb:
+            return try_fallback()
+        _cooldown[name] = time.time() + 60
+        raise ProviderError(L(f"{p['name']}: אין תשובה", f"{p['name']}: no answer") + f" ({getattr(e, 'reason', e)})")
     except ValueError:
-        raise ProviderError(f"{p['name']}: תשובה לא תקינה")
+        raise ProviderError(L(f"{p['name']}: תשובה לא תקינה", f"{p['name']}: invalid reply"))
     if not data.get("choices"):
-        raise ProviderError(f"{p['name']}: תשובה ריקה")
+        raise ProviderError(L(f"{p['name']}: תשובה ריקה", f"{p['name']}: empty reply"))
     data["_provider"] = name
     return data
 
@@ -1008,68 +1186,161 @@ _last_ok = {"name": None}
 _cooldown = {}  # provider -> time until which it is skipped after hitting its free limit
 
 
-def ai_request(messages, tools=None, max_tokens=1500):
-    """Call the configured provider; in auto mode fall through to the next one on any failure."""
+def ai_request(messages, tools=None, max_tokens=1500, only=None, wait_max=50):
+    """Call providers in order; skip rate-limited ones. If all are rate-limited, wait once (<= wait_max s)."""
     c = ai_conf()
-    chain = provider_chain(c)
+    chain = [n for n in provider_chain(c) if only is None or n in only]
     if not chain:
         raise ApiError("NEED_KEY")
-    if _last_ok["name"] in chain:  # keep using the one that answered last (consistent tool rounds)
+    if _last_ok["name"] in chain:
         chain = [_last_ok["name"]] + [n for n in chain if n != _last_ok["name"]]
-    now = time.time()
-    ready = [n for n in chain if _cooldown.get(n, 0) <= now]
-    chain = ready + [n for n in chain if n not in ready]  # rate-limited ones only as a last resort
-    errors = []
-    for name in chain:
-        try:
-            r = _call_provider(c, name, messages, tools, max_tokens)
-            _last_ok["name"] = name
-            return r
-        except ProviderError as e:
-            errors.append(str(e))
-            if _last_ok["name"] == name:
-                _last_ok["name"] = None
-    raise ApiError(" · ".join(errors[-3:]))
+    for attempt in range(2):
+        now = time.time()
+        ready = [n for n in chain if _cooldown.get(n, 0) <= now]
+        errors = []
+        for name in ready:
+            try:
+                r = _call_provider(c, name, messages, tools, max_tokens)
+                _last_ok["name"] = name
+                return r
+            except ProviderError as e:
+                errors.append(str(e))
+                if _last_ok["name"] == name:
+                    _last_ok["name"] = None
+        waits = [max(0, _cooldown[n] - time.time()) for n in chain if n in _cooldown]
+        soonest = min(waits) if waits else None
+        if attempt == 0 and soonest is not None and soonest <= wait_max:
+            time.sleep(soonest + 1)  # everyone is busy: wait for the first free slot instead of failing
+            continue
+        raise ApiError(" · ".join(errors[-3:]) or L("כל ספקי ה-AI החינמיים עמוסים כרגע. נסה שוב בעוד דקה.",
+                                                    "All free AI providers are busy right now. Try again in a minute."))
 
 
-def system_prompt():
+def system_prompt(lite=False):
     now = datetime.now().strftime("%d/%m/%Y %H:%M")
     ips = ", ".join(sorted(i for i in own_ips() if ":" not in i)) or "?"
-    return (
-        "אתה 'עוזר AI' של שרת בית שמריץ Pi-hole (חסימת פרסומות ואתרים מזיקים לכל הרשת). "
-        "המשתמש לא בהכרח טכני.\n"
-        f"התאריך והשעה עכשיו: {now}. שם השרת: {os.uname().nodename}, כתובת: {ips}.\n"
-        "כללים:\n"
-        "- ענה תמיד בעברית, קצר, ברור וידידותי. אפשר להשתמש ברשימות ו-**הדגשות**.\n"
-        "- לפני שאתה עונה על שאלה על הרשת, האתרים או השרת, הבא נתונים אמיתיים עם הכלים. לעולם אל תמציא נתונים.\n"
-        "- כשאתר לא עובד או חסום: בדוק אותו עם check_domain, הסבר באיזו רשימה או חוק הוא נחסם, "
-        "ואם הגיוני לפתוח אותו הצע allow_domain.\n"
-        "- כל שינוי (פתיחת/חסימת אתר, השהיית חסימה, ניתוק מכשיר, עדכון רשימות) מוצע רק דרך propose_action. "
-        "המשתמש יאשר בכפתור. אל תגיד שביצעת פעולה, אלא שהצעת אותה לאישור.\n"
-        "- אל תציע לפתוח אתרי פורנו, הימורים, פישינג או נוזקות.\n"
-        "- דומיינים כתוב כמו שהם באנגלית.\n"
-        "- כשמשהו לא עובד בשרת, הרץ run_diagnostics. אם נמצאה בעיה שאפשר לתקן, הצע run_autofix "
-        "(השרת גם מתקן בעיות נפוצות לבד כל 10 דקות)."
+    he = lang() == "he"
+    base = (
+        "You are the 'AI assistant' of a home server running Pi-hole (network-wide ad and malware blocking). "
+        "The user is not necessarily technical.\n"
+        f"Now: {now}. Server: {os.uname().nodename}, address: {ips}.\n"
+        "Rules:\n"
+        + ("- ALWAYS answer in Hebrew. " if he else "- ALWAYS answer in English. ")
+        + "Be short, clear and friendly. Lists and **bold** are fine. Write domains as they are.\n"
+        "- Never invent data; only use real data" + (" given to you below.\n" if lite else " fetched with the tools.\n")
+        + "- When a site doesn't work or is blocked: explain which list or rule blocks it; suggest allowing it only if it makes sense.\n"
+        "- Never suggest allowing porn, gambling, phishing or malware sites.\n"
+        "- The server also repairs common problems by itself every 10 minutes (self-repair).\n"
+    )
+    if lite:
+        return base + (
+            "- If a change would help, add at the very end one line per change, exactly in this form:\n"
+            'ACTION: {"action": "<allow_domain|deny_domain|pause_blocking|resume_blocking|block_device|unblock_device|update_gravity|restart_dns|run_autofix>", '
+            '"domain": "...", "ip": "...", "minutes": 5, "reason": "..."}\n'
+            "The user confirms with a button, so say you are suggesting it, not that you did it."
+        )
+    return base + (
+        "- Before answering about the network, sites or server, fetch real data with the tools.\n"
+        "- Every change is only proposed via propose_action; the user confirms with a button. "
+        "Say you proposed it, never that you did it.\n"
+        "- If something on the server is wrong, run run_diagnostics; if it can be fixed, propose run_autofix."
     )
 
 
+DOMAIN_IN_TEXT = re.compile(r"\b((?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,})\b", re.I)
+
+
+def lite_context(question):
+    """One-shot context for keyless providers: collect the data the question most likely needs."""
+    q = question.lower()
+    ctx = {"overview": t_overview(), "top_blocked_today": t_top("blocked_domains", 8),
+           "top_devices_today": t_top("clients", 6)}
+    doms = [d for d in DOMAIN_IN_TEXT.findall(question) if not re.match(r"^\d", d)][:3]
+    if doms:
+        ctx["domain_checks"] = []
+        for d in doms:
+            try:
+                r = check_domain(d)
+                ctx["domain_checks"].append({"domain": r["domain"], "verdict": r["verdict"],
+                                             "lists": [l["address"] for l in r["lists"] if l["enabled"]][:4],
+                                             "rules": [(x["type"], x["kind"], x["domain"]) for x in r["rules"]][:4]})
+            except Exception as e:
+                ctx["domain_checks"].append({"domain": d, "error": str(e)})
+        ctx["recent_queries_for_domain"] = t_recent("", doms[0], False, 12)
+    if re.search(r"device|phone|tv|tablet|laptop|kid|who|ip\b|מכשיר|טלפון|טלוויזיה|טאבלט|מחשב|ילד|מי ", q):
+        ctx["devices"] = [dict({k: d[k] for k in ("name", "ip", "vendor", "blocked")},
+                               last_seen_min=int((time.time() - d["last"]) / 60))
+                          for d in devices()["devices"][:20]]
+        ctx["bedtime_schedules"] = schedules()["schedules"]
+    if re.search(r"server|slow|health|disk|memory|cpu|update|error|problem|fix|שרת|איטי|בריאות|דיסק|זיכרון|עדכון|שגיאה|בעיה|תקלה|תקן|לא עובד", q):
+        h = health()
+        h.pop("updates", None)
+        ctx["health"] = {k: h[k] for k in ("cpu", "ram", "disk", "temp", "uptime", "reboot_required")}
+        ctx["diagnostics"] = [{"id": c["id"], "level": c["level"], "label": c["en"]} for c in run_checks(fix=False)]
+        ctx["recent_repairs"] = events(5)
+    if re.search(r"suspicious|now|recent|block|חשוד|עכשיו|לאחרונה|נחסם|חסום", q):
+        ctx["recent_blocked"] = t_recent("", "", True, 15)
+    return ctx
+
+
+ACTION_LINE = re.compile(r"^\s*ACTION:\s*(\{.*\})\s*$", re.M)
+
+
+def ai_chat_lite(history):
+    question = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
+    ctx = json.dumps(lite_context(question), ensure_ascii=False, default=str)[:7000]
+    msgs = [{"role": "system", "content": system_prompt(lite=True) + "\n\nLIVE DATA (JSON):\n" + ctx}]
+    for m in history[-6:]:
+        if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
+            msgs.append({"role": m["role"], "content": m["content"][:1500]})
+    c = ai_conf()
+    keyless = [n for n in provider_chain(c) if is_keyless(c, n)] or None
+    r = ai_request(msgs, None, 900, only=keyless)
+    text = (r["choices"][0]["message"].get("content") or "").strip()
+    proposals = []
+    for m in ACTION_LINE.finditer(text):
+        try:
+            add_proposal(json.loads(m.group(1)), proposals)
+        except Exception:
+            pass
+    text = ACTION_LINE.sub("", text).strip()
+    return {"reply": text or L("לא התקבלה תשובה.", "No answer received."), "actions": proposals, "tools": ["lite"],
+            "provider": PROVIDERS.get(r.get("_provider"), {}).get("name", r.get("_provider"))}
+
+
 def ai_chat(history):
+    c = ai_conf()
+    chain = provider_chain(c)
+    keyed = [n for n in chain if not is_keyless(c, n)]
+    if not chain:
+        raise ApiError("NEED_KEY")
+    if not keyed:
+        return ai_chat_lite(history)
+    try:
+        return ai_chat_tools(history, keyed)
+    except ApiError:
+        if any(is_keyless(c, n) for n in chain):
+            return ai_chat_lite(history)  # every keyed provider failed: fall back to a one-shot answer
+        raise
+
+
+def ai_chat_tools(history, providers):
     msgs = [{"role": "system", "content": system_prompt()}]
     for m in history[-16:]:
         if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
             msgs.append({"role": m["role"], "content": m["content"][:4000]})
     proposals, used, provider = [], [], None
     for _ in range(7):
-        r = ai_request(msgs, TOOLS)
+        r = ai_request(msgs, TOOLS, only=providers, wait_max=20)
         provider = r.get("_provider")
         msg = r["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
-            return {"reply": (msg.get("content") or "").strip() or "לא התקבלה תשובה.", "actions": proposals,
-                    "tools": used, "provider": PROVIDERS.get(provider, {}).get("name", provider)}
+            return {"reply": (msg.get("content") or "").strip() or L("לא התקבלה תשובה.", "No answer received."),
+                    "actions": proposals, "tools": used, "provider": PROVIDERS.get(provider, {}).get("name", provider)}
         msgs.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
-        for c in calls:
-            fn = c.get("function", {})
+        for call in calls:
+            fn = call.get("function", {})
             name = fn.get("name")
             try:
                 args = json.loads(fn.get("arguments") or "{}")
@@ -1080,30 +1351,33 @@ def ai_chat(history):
             except Exception as e:
                 result = {"error": str(e)}
             used.append(name)
-            msgs.append({"role": "tool", "tool_call_id": c.get("id") or name, "name": name,
+            msgs.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
                          "content": json.dumps(result, ensure_ascii=False, default=str)[:12000]})
-    return {"reply": "הבדיקה ארכה יותר מדי. נסה לשאול בצורה ממוקדת יותר.", "actions": proposals, "tools": used}
+    return {"reply": L("הבדיקה ארכה יותר מדי. נסה לשאול בצורה ממוקדת יותר.", "That took too long. Try a more specific question."),
+            "actions": proposals, "tools": used}
 
 
-_insight = {"text": None, "at": 0}
+_insight = {}
 
 
 def ai_insight(force=False):
     if not provider_chain(ai_conf()):
         return {"need_key": True}
-    if not force and _insight["text"] and time.time() - _insight["at"] < 3 * 3600:
-        return {"text": _insight["text"], "at": int(_insight["at"])}
+    cached = _insight.get(lang())
+    if not force and cached and time.time() - cached["at"] < 3 * 3600:
+        return cached
     data = {"overview": t_overview(), "top_blocked": t_top("blocked_domains", 8),
-            "top_clients": t_top("clients", 6)}
+            "top_clients": t_top("clients", 6), "recent_repairs": events(3)}
     r = ai_request([
-        {"role": "system", "content": "אתה אנליסט רשת ביתית. כתוב בעברית 3 עד 4 תובנות קצרות מאוד "
-                                      "(שורה אחת כל אחת, כל שורה מתחילה באימוג'י מתאים) על מצב הרשת והשרת היום, "
-                                      "על סמך הנתונים בלבד. ציין דברים חריגים או המלצה אחת שימושית. בלי כותרת."},
-        {"role": "user", "content": json.dumps(data, ensure_ascii=False, default=str)},
+        {"role": "system", "content": "You analyse a home network. Write 3 to 4 very short insights (one line each, "
+                                      "each starting with a fitting emoji) about today's network and server state, "
+                                      "based only on the data. Mention anything unusual or one useful tip. No title. "
+                                      + ("Write in Hebrew." if lang() == "he" else "Write in English.")},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False, default=str)[:5000]},
     ], max_tokens=500)
     text = (r["choices"][0]["message"].get("content") or "").strip()
-    _insight.update(text=text, at=time.time())
-    return {"text": text, "at": int(_insight["at"])}
+    _insight[lang()] = {"text": text, "at": int(time.time())}
+    return _insight[lang()]
 
 
 def ai_config_get():
@@ -1114,7 +1388,8 @@ def ai_config_get():
         provs[name] = {"name": p["name"], "signup": p["signup"], "keyless": bool(p.get("keyless")),
                        "default_model": p["model"], "model": c["models"].get(name, ""),
                        "has_key": bool(key), "key_hint": ("…" + key[-4:]) if key else "",
-                       "ready": provider_ready(c, name)}
+                       "ready": provider_ready(c, name),
+                       "cooldown": max(0, int(_cooldown.get(name, 0) - time.time()))}
     return {"mode": c["mode"], "providers": provs, "order": AUTO_ORDER, "chain": provider_chain(c),
             "custom": {"url": c["custom"].get("url", ""), "model": c["custom"].get("model", "")},
             "last": _last_ok["name"]}
@@ -1133,12 +1408,12 @@ def ai_config_set(body):
         elif body.get("key"):
             k = str(body["key"]).strip()
             if not re.match(r"^[A-Za-z0-9_\-.:]{8,400}$", k):
-                raise ApiError("המפתח נראה לא תקין")
+                raise ApiError(L("המפתח נראה לא תקין", "That key doesn't look valid"))
             c["keys"][prov] = k
         if prov == "custom" and not body.get("remove_key"):
             url = str(body.get("url") or c["custom"].get("url") or "").strip()
             if url and not re.match(r"^https?://[^\s'\"]+$", url):
-                raise ApiError("כתובת לא תקינה")
+                raise ApiError(L("כתובת לא תקינה", "Invalid URL"))
             c["custom"] = {"url": url, "model": str(body.get("model") or c["custom"].get("model") or "").strip()[:120]}
         elif "model" in body:
             m = str(body.get("model") or "").strip()[:120]
@@ -1147,7 +1422,7 @@ def ai_config_set(body):
             else:
                 c["models"].pop(prov, None)
     write_json(AI_FILE, c)
-    _insight.update(text=None, at=0)
+    _insight.clear()
     _last_ok["name"] = None
     return ai_config_get()
 
@@ -1155,10 +1430,10 @@ def ai_config_set(body):
 def ai_test(body=None):
     c = ai_conf()
     prov = (body or {}).get("provider")
-    msgs = [{"role": "user", "content": "ענה במילה אחת בעברית: האם אתה עובד?"}]
+    msgs = [{"role": "user", "content": "Answer in one word in " + ("Hebrew" if lang() == "he" else "English") + ": are you working?"}]
     if prov in PROVIDERS:
         if not provider_ready(c, prov):
-            raise ApiError("הספק הזה עוד לא מוגדר")
+            raise ApiError(L("הספק הזה עוד לא מוגדר", "This provider is not set up yet"))
         r = _call_provider(c, prov, msgs, None, 300)
     else:
         r = ai_request(msgs, max_tokens=300)
@@ -1175,6 +1450,8 @@ READ_ONLY = {
     "ai_config": lambda b: ai_config_get(),
     "ai_insight": lambda b: ai_insight(False),
     "update_log": lambda b: update_log_tail(),
+    "events": lambda b: {"events": events(int(b.get("limit") or 30))},
+    "schedules": lambda b: schedules(),
     "autofix": lambda b: autofix_state(),
 }
 MUTATING = {
@@ -1186,6 +1463,9 @@ MUTATING = {
     "set_name": lambda b: set_device_name(b.get("mac"), b.get("name")),
     "autofix_run": lambda b: autofix_fix_one(b["id"]) if b.get("id") else autofix_run(fix=True),
     "autofix_set": autofix_set,
+    "schedule_set": schedule_set,
+    "schedule_delete": schedule_delete,
+    "power": lambda b: power(b.get("what")),
 }
 
 
@@ -1217,6 +1497,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             body = {}
         method = self.headers.get("X-Orig-Method", "POST")
+        _tl.lang = "en" if self.headers.get("X-Lang") == "en" else "he"
         fn = READ_ONLY.get(ep)
         if fn is None:
             fn = MUTATING.get(ep)
@@ -1228,12 +1509,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, fn(body))
         except ApiError as e:
             if str(e) == "NEED_KEY":
-                self._send(200, {"need_key": True, "error": "צריך להגדיר מפתח AI בהגדרות Pi-hole Plus"})
+                self._send(200, {"need_key": True, "error": L("צריך להגדיר ספק AI בהגדרות Pi-hole Plus", "Set up an AI provider in Pi-hole Plus settings")})
             else:
                 self._send(200, {"error": str(e)})
         except Exception as e:
             log("error in", ep, repr(e))
-            self._send(200, {"error": f"שגיאה פנימית: {e}"})
+            self._send(200, {"error": L("שגיאה פנימית: ", "Internal error: ") + str(e)})
 
 
 def main():
@@ -1244,6 +1525,7 @@ def main():
     threading.Thread(target=unblock_loop, daemon=True).start()
     threading.Thread(target=updates_loop, daemon=True).start()
     threading.Thread(target=autofix_loop, daemon=True).start()
+    threading.Thread(target=schedule_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

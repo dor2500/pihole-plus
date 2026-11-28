@@ -16,6 +16,10 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 - 🩺 **Diagnostics & self-repair**: every 10 minutes it checks DNS resolution, services, blocklist age, disk space, memory, the clock, failed system units and Pi-hole's own diagnosis messages, and **fixes what it safely can**: it restarts a stopped DNS server or service, updates stale blocklists, frees disk space and re-syncs the clock. Every repair is logged. You can also run it on demand, or turn auto-repair off.
 - 🔍 **Why is it blocked?**: type a site and see exactly which list or rule blocks it, with one-click allow or block.
 - 📱 **Home devices**: every device on the network, with its maker and last activity. You can name devices and cut a device's internet for 30 minutes, an hour or until you say so; it reconnects automatically when the time is up.
+- 🌙 **Bedtime schedules**: cut a device's internet automatically every night (e.g. 21:30–07:00, Sunday to Thursday). It reconnects in the morning, and reconnecting it by hand skips just that night.
+- ⏻ **Power menu**: restart DNS, update blocklists, run the self-repair, **restart or shut down the server**. Each needs a confirmation, and the page reloads by itself once the server is back.
+- 🔔 **Notifications**: a bell with every self-repair, bedtime and power event, plus a pop-up when something gets fixed.
+- ⌨️ **Quick search (Ctrl+K)**: jump to any tool or page, run an action, check a site or ask the AI from one box.
 - ❤️ **Server health**: CPU, memory, disk, temperature, running services and one-click system updates.
 - 📊 **Better dashboard**: a quick site check, pause buttons (5/30/60 minutes) and daily AI insights about your network.
 
@@ -23,9 +27,13 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 |---|---|---|
 | ![AI assistant](docs/screenshots/ai-en.png) | ![Server health](docs/screenshots/health-en.png) | ![Domain check](docs/screenshots/check-he.png) |
 
-| Light theme, English | Home devices |
+| Home devices & bedtime | Power menu | Quick search (Ctrl+K) |
+|---|---|---|
+| ![Devices](docs/screenshots/devices-en.png) | ![Power menu](docs/screenshots/power-en.png) | ![Command palette](docs/screenshots/palette-en.png) |
+
+| Light theme, English | Hebrew, dark |
 |---|---|
-| ![Dashboard, light](docs/screenshots/dashboard-en-light.png) | ![Devices](docs/screenshots/devices-he.png) |
+| ![Dashboard, light](docs/screenshots/dashboard-en-light.png) | ![Devices, Hebrew](docs/screenshots/devices-he.png) |
 
 On a phone:
 
@@ -72,12 +80,12 @@ Uninstalling reconnects any device that was cut off and restores the stock Pi-ho
 
 ## AI assistant providers
 
-The assistant **works right after install, with no key and no sign-up**, through keyless providers. Those are slower and rate-limited, so adding at least one free key in *Pi-hole Plus settings* is recommended.
+The assistant **works right after install, with no key and no sign-up**: you just ask. Without a key it uses free keyless services (Pollinations, LLM7). To stay within their small free allowance, it gathers the data your question needs first and answers in **a single request**. If both services are busy, it waits for the first free slot (up to about a minute) instead of failing. Adding a free key (Gemini or Groq) in *Pi-hole Plus settings* gives faster, smarter answers that can look up anything on their own. If that provider is overloaded, the assistant tries its lighter model and then falls back to the keyless services.
 
 | Provider | Key | Notes |
 |---|---|---|
-| LLM7 | not needed | free per-minute allowance |
-| Pollinations | not needed | one reply every 45 seconds |
+| Pollinations | not needed | one reply every ~45 seconds per home |
+| LLM7 | not needed | small free token allowance |
 | Google Gemini | free | recommended: fast and good in Hebrew; uses the `gemini-flash-latest` alias |
 | Groq | free | very fast |
 | Cerebras | free | |

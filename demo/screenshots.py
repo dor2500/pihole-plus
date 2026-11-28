@@ -13,7 +13,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "docs", "screenshots")
-BASE = "http://127.0.0.1:8799/admin/"
+BASE = os.environ.get("DEMO_URL", "http://127.0.0.1:8799/admin/")
 ASK_HE = "למה הטלוויזיה מנסה לגשת ל-ads.example-tv.com?"
 ASK_EN = "Why does the TV keep calling ads.example-tv.com?"
 
@@ -27,6 +27,9 @@ SHOTS = [
     ("dashboard-en-light", {"lang": "en", "theme": "light"}, 1440, 900, 1),
     ("ai-en", {"lang": "en", "open": "ai", "ask": ASK_EN}, 1440, 900, 1),
     ("health-en", {"lang": "en", "open": "health"}, 1440, 900, 1),
+    ("devices-en", {"lang": "en", "open": "devices"}, 1440, 900, 1),
+    ("palette-en", {"lang": "en", "open": "palette", "ask": "block"}, 1440, 900, 1),
+    ("power-en", {"lang": "en", "open": "power"}, 1440, 900, 1),
     # Phone screenshots: headless Chrome cannot lay out below ~500px, take them with device emulation
     # (DevTools device mode, 390x844) at the same URLs.
 ]

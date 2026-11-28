@@ -19,7 +19,7 @@
   const csrf = () => { const m = document.querySelector('meta[name="csrf-token"]'); return m ? m.content : ""; };
 
   async function api(ep, data) {
-    let url = WEBHOME + "plus/api?ep=" + ep;
+    let url = WEBHOME + "plus/api?ep=" + ep + "&lang=" + (HE ? "he" : "en");
     if (data !== undefined) url += "&m=p&d=" + encodeURIComponent(JSON.stringify(data));
     url += "&_=" + Date.now();
     let r;
@@ -212,6 +212,9 @@
     const nav = $(".navbar-custom-menu > .nav");
     if (!nav || $("#pp-nav")) return;
     const li = el(`<li id="pp-nav" class="pp-no-tr"><div class="pp-nav-actions">
+      <button class="pp-icon-btn pp-hide-xs" data-act="palette" title="${T("חיפוש מהיר (Ctrl+K)", "Quick search (Ctrl+K)")}"><i class="fa-solid fa-magnifying-glass"></i></button>
+      <button class="pp-icon-btn pp-bell" data-act="bell" title="${T("התראות", "Notifications")}"><i class="fa-solid fa-bell"></i><span class="pp-dotcount" hidden></span></button>
+      <button class="pp-icon-btn" data-act="power" title="${T("הפעלה מחדש וכיבוי", "Restart & power")}"><i class="fa-solid fa-power-off"></i></button>
       <button class="pp-icon-btn" data-act="ai" title="${T("עוזר AI", "AI assistant")}"><i class="fa-solid fa-wand-magic-sparkles"></i></button>
       <button class="pp-icon-btn" data-act="theme" title="${T("מצב בהיר / כהה", "Light / dark")}"><i class="fa-solid ${store.get("pp_theme", "dark") === "dark" ? "fa-sun" : "fa-moon"}"></i></button>
       <button class="pp-icon-btn pp-lang-btn" data-act="lang" title="${T("English", "עברית")}">${T("EN", "עב")}</button>
@@ -220,6 +223,9 @@
       const b = e.target.closest("[data-act]");
       if (!b) return;
       if (b.dataset.act === "ai") openAI();
+      if (b.dataset.act === "power") openMenu(b, powerItems());
+      if (b.dataset.act === "bell") openBell(b);
+      if (b.dataset.act === "palette") openPalette();
       if (b.dataset.act === "theme") toggleTheme();
       if (b.dataset.act === "lang") { store.set("pp_lang", HE ? "en" : "he"); location.reload(); }
     });
@@ -233,6 +239,146 @@
     const i = $('#pp-nav [data-act="theme"] i');
     if (i) i.className = "fa-solid " + (next === "dark" ? "fa-sun" : "fa-moon");
   }
+  // ---- small popup menu anchored to a button
+  function openMenu(anchor, items, extraClass) {
+    const old = $(".pp-menu-pop"); if (old) { old.remove(); if (old._anchor === anchor) return; }
+    const m = el(`<div class="pp-menu-pop pp-no-tr ${extraClass || ""}" role="menu"></div>`);
+    m._anchor = anchor;
+    for (const it of items) {
+      if (it.html) { m.appendChild(el(it.html)); continue; }
+      const b = el(`<button role="menuitem" class="${it.danger ? "pp-danger" : ""}"><i class="fa-solid ${it.icon}"></i><span><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ""}</span></button>`);
+      b.addEventListener("click", () => { m.remove(); it.run(); });
+      m.appendChild(b);
+    }
+    document.body.appendChild(m);
+    const r = anchor.getBoundingClientRect();
+    m.style.top = r.bottom + 8 + "px";
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - m.offsetWidth / 2), window.innerWidth - m.offsetWidth - 8);
+    m.style.left = left + "px";
+    const close = (e) => { if (!m.contains(e.target) && !anchor.contains(e.target)) { m.remove(); document.removeEventListener("mousedown", close, true); } };
+    document.addEventListener("mousedown", close, true);
+    const f = m.querySelector("button"); if (f) f.focus();
+    return m;
+  }
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { const m = $(".pp-menu-pop"); if (m) m.remove(); } });
+
+  // ---- power: restart DNS, update lists, reboot, shut down
+  function powerItems() {
+    const run = async (title, text, okLabel, action, danger, after) => {
+      if (!(await confirmBox(title, text, okLabel, danger))) return;
+      try { await api("action", { action }); if (after) after(); else toast(T("בוצע ✓", "Done ✓"), "ok"); } catch (e) { toast(e.message, "err"); }
+    };
+    return [
+      { icon: "fa-rotate-right", label: T("הפעל מחדש את ה-DNS", "Restart DNS"), sub: T("האינטרנט נעצר לשנייה", "Internet pauses for a second"),
+        run: () => run(T("להפעיל מחדש את ה-DNS?", "Restart DNS?"), T("שרת ה-DNS יופעל מחדש. האינטרנט ייעצר לשנייה-שתיים.", "The DNS server restarts; internet pauses for a second or two."), T("הפעל מחדש", "Restart"), "restart_dns") },
+      { icon: "fa-list-check", label: T("עדכן רשימות חסימה", "Update blocklists"), sub: T("לוקח כדקה", "Takes about a minute"),
+        run: () => run(T("לעדכן את רשימות החסימה?", "Update blocklists?"), T("ההורדה והבנייה לוקחות כדקה.", "Downloading and rebuilding takes about a minute."), T("עדכן", "Update"), "update_gravity") },
+      { icon: "fa-stethoscope", label: T("בדוק ותקן עכשיו", "Check & fix now"), sub: T("אבחון ותיקון עצמי", "Diagnostics & self-repair"), run: () => openHealth() },
+      { html: '<div class="pp-menu-sep"></div>' },
+      { icon: "fa-arrows-rotate", label: T("הפעל מחדש את השרת", "Restart the server"), sub: T("כדקה בלי אינטרנט", "About a minute without internet"), danger: true,
+        run: () => run(T("להפעיל מחדש את השרת?", "Restart the server?"), T("כל הבית יהיה בלי אינטרנט כדקה, עד שהשרת יעלה בחזרה.", "The whole house will be without internet for about a minute until the server is back."), T("הפעל מחדש", "Restart"), "reboot_server", true, () => waitForServer(T("השרת מופעל מחדש…", "The server is restarting…"))) },
+      { icon: "fa-power-off", label: T("כבה את השרת", "Shut down the server"), sub: T("האינטרנט בבית ייפסק עד שתדליק אותו", "No internet at home until you turn it on"), danger: true,
+        run: () => run(T("לכבות את השרת?", "Shut down the server?"), T("האינטרנט בבית ייפסק לגמרי עד שתדליק את השרת ידנית.", "Internet at home stops completely until you switch the server back on by hand."), T("כבה", "Shut down"), "shutdown_server", true, () => waitForServer(T("השרת כבה. אפשר לסגור את הדף.", "The server is shutting down. You can close this page."), true)) },
+    ];
+  }
+  function waitForServer(text, noReturn) {
+    const o = el(`<div class="pp-overlay pp-open pp-wait"><div class="pp-confirm"><div class="pp-spinner"></div><h4>${esc(text)}</h4><p class="pp-muted" data-s></p></div></div>`);
+    document.body.appendChild(o);
+    if (noReturn) return;
+    const t0 = Date.now();
+    let wentDown = false;
+    const tick = async () => {
+      o.querySelector("[data-s]").textContent = T(`עברו ${Math.round((Date.now() - t0) / 1000)} שניות`, `${Math.round((Date.now() - t0) / 1000)} seconds`);
+      try {
+        const r = await fetch(WEBHOME + "img/logo.svg?_=" + Date.now(), { cache: "no-store" });
+        if (r.ok && wentDown) { location.reload(); return; }
+      } catch (e) { wentDown = true; }
+      if (Date.now() - t0 > 20000) wentDown = true; // server may come back before we notice it went down
+      setTimeout(tick, 3000);
+    };
+    setTimeout(tick, 5000);
+  }
+
+  // ---- notification bell: self-repairs, bedtime events, actions
+  const seenKey = "pp_events_seen";
+  let lastEvents = [];
+  async function pollEvents(first) {
+    try {
+      const r = await api("events", undefined);
+      lastEvents = r.events || [];
+      const seen = +store.get(seenKey, "0");
+      const fresh = lastEvents.filter((e) => e.t > seen);
+      const badge = $("#pp-nav .pp-dotcount");
+      if (badge) { badge.hidden = !fresh.length; badge.textContent = fresh.length > 9 ? "9+" : fresh.length; }
+      if (!first) for (const e of fresh.filter((x) => x.t > Date.now() / 1000 - 70)) toast((e.ok ? "🔧 " : "⚠️ ") + e.msg, e.ok ? "ok" : "err");
+    } catch (e) { /* ignore */ }
+  }
+  function openBell(anchor) {
+    store.set(seenKey, String(Math.floor(Date.now() / 1000)));
+    const badge = $("#pp-nav .pp-dotcount"); if (badge) badge.hidden = true;
+    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt" };
+    const items = lastEvents.length ? lastEvents.slice(0, 12).map((e) => ({ html: `<div class="pp-event"><i class="fa-solid ${icon[e.kind] || "fa-circle-info"} ${e.ok ? "" : "pp-err"}"></i><span>${esc(e.msg)}<small>${ago(e.t)}</small></span></div>` }))
+      : [{ html: `<div class="pp-event pp-muted">${T("אין התראות עדיין. כאן יופיעו תיקונים אוטומטיים ואירועי זמן שינה.", "No notifications yet. Self-repairs and bedtime events show up here.")}</div>` }];
+    openMenu(anchor, [{ html: `<div class="pp-menu-title">${T("התראות", "Notifications")}</div>` }, ...items], "pp-menu-wide");
+  }
+
+  // ---- command palette (Ctrl+K)
+  function openPalette() {
+    if ($(".pp-palette")) return;
+    const pages = [
+      ["fa-house", T("לוח בקרה", "Dashboard"), ""], ["fa-file-lines", T("יומן שאילתות", "Query log"), "queries"],
+      ["fa-shield-halved", T("רשימות חסימה", "Blocklists"), "groups/lists"], ["fa-list", T("דומיינים", "Domains"), "groups/domains"],
+      ["fa-laptop", T("מכשירים (Pi-hole)", "Clients (Pi-hole)"), "groups/clients"], ["fa-user-group", T("קבוצות", "Groups"), "groups"],
+      ["fa-network-wired", T("רשת", "Network"), "network"], ["fa-gear", T("הגדרות", "Settings"), "settings/system"],
+      ["fa-box-archive", T("גיבוי ושחזור", "Backup & restore"), "settings/teleporter"],
+    ];
+    const base = [
+      ...TOOLS.map((t) => ({ icon: t.icon, label: T(t.he, t.en), kind: T("כלי", "Tool"), run: t.open })),
+      ...pages.map(([icon, label, path]) => ({ icon, label, kind: T("דף", "Page"), run: () => { location.href = WEBHOME + path; } })),
+      { icon: "fa-pause", label: T("השהה חסימה ל-5 דקות", "Pause blocking for 5 minutes"), kind: T("פעולה", "Action"), run: () => api("action", { action: "pause_blocking", minutes: 5 }).then(() => toast(T("החסימה מושהית", "Blocking paused"), "ok")) },
+      { icon: "fa-play", label: T("הפעל חסימה", "Resume blocking"), kind: T("פעולה", "Action"), run: () => api("action", { action: "resume_blocking" }).then(() => toast(T("החסימה פעילה", "Blocking on"), "ok")) },
+      { icon: "fa-power-off", label: T("הפעלה מחדש וכיבוי…", "Restart & power…"), kind: T("פעולה", "Action"), run: () => openMenu($('#pp-nav [data-act="power"]'), powerItems()) },
+      { icon: "fa-circle-half-stroke", label: T("החלף מצב בהיר/כהה", "Toggle light/dark"), kind: T("תצוגה", "View"), run: toggleTheme },
+      { icon: "fa-language", label: T("Switch to English", "עבור לעברית"), kind: T("תצוגה", "View"), run: () => { store.set("pp_lang", HE ? "en" : "he"); location.reload(); } },
+    ];
+    const o = el(`<div class="pp-overlay pp-open pp-palette-wrap"><div class="pp-palette" role="dialog" aria-label="${T("חיפוש מהיר", "Quick search")}">
+      <div class="pp-palette-in"><i class="fa-solid fa-magnifying-glass"></i><input placeholder="${T("חפש כלי, דף או פעולה… או שאל את ה-AI", "Search tools, pages, actions… or ask the AI")}" aria-label="${T("חיפוש", "Search")}"><kbd>Esc</kbd></div>
+      <div class="pp-palette-list" role="listbox"></div></div></div>`);
+    document.body.appendChild(o);
+    const inp = o.querySelector("input"), list = o.querySelector(".pp-palette-list");
+    let items = [], sel = 0;
+    const close = () => o.remove();
+    const render = () => {
+      const q = inp.value.trim();
+      const ql = q.toLowerCase();
+      items = base.filter((it) => !ql || it.label.toLowerCase().includes(ql) || it.kind.toLowerCase().includes(ql));
+      if (q) {
+        if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(q)) items.unshift({ icon: "fa-magnifying-glass-chart", label: T(`בדוק את ${q}`, `Check ${q}`), kind: T("אתר", "Site"), run: () => openCheck(q) });
+        items.push({ icon: "fa-wand-magic-sparkles", label: T(`שאל את ה-AI: "${q}"`, `Ask the AI: "${q}"`), kind: "AI", run: () => askAI(q) });
+      }
+      sel = Math.min(sel, Math.max(0, items.length - 1));
+      list.innerHTML = items.map((it, i) => `<button role="option" class="${i === sel ? "on" : ""}" data-i="${i}"><i class="fa-solid ${it.icon}"></i><span>${esc(it.label)}</span><small>${esc(it.kind)}</small></button>`).join("");
+    };
+    list.addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) { close(); items[+b.dataset.i].run(); } });
+    inp.addEventListener("input", () => { sel = 0; render(); });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { sel = Math.min(items.length - 1, sel + 1); render(); e.preventDefault(); }
+      if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); render(); e.preventDefault(); }
+      if (e.key === "Enter" && items[sel]) { close(); items[sel].run(); }
+      if (e.key === "Escape") close();
+    });
+    o.addEventListener("mousedown", (e) => { if (e.target === o) close(); });
+    render();
+    inp.focus();
+  }
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+  });
+  function askAI(q) {
+    openAI();
+    setTimeout(() => { const ta = $(".pp-chat textarea"); if (ta) { ta.value = q; ta.form.requestSubmit(); } }, 300);
+  }
+
   function injectFab() {
     if ($("#pp-fab")) return;
     const b = el(`<button id="pp-fab" class="pp-no-tr" aria-label="${T("פתח עוזר AI", "Open AI assistant")}"><i class="fa-solid fa-wand-magic-sparkles"></i><span>${T("שאל את ה-AI", "Ask AI")}</span></button>`);
@@ -377,10 +523,14 @@
       chat.history.push({ role: "user", content: text }); saveChat();
       bubble("user", textHtml(text));
       ta.value = ""; ta.style.height = "";
-      const typing = bubble("assistant", '<div class="pp-typing"><span></span><span></span><span></span></div>');
+      const typing = bubble("assistant", '<div class="pp-typing"><span></span><span></span><span></span></div><small class="pp-wait-note pp-muted" hidden></small>');
+      const note = typing.querySelector(".pp-wait-note");
+      const t1 = setTimeout(() => { note.hidden = false; note.textContent = T("בודק נתונים מהשרת…", "Checking data on the server…"); }, 4000);
+      const t2 = setTimeout(() => { note.textContent = T("ממתין לתור פנוי אצל ספק ה-AI החינמי… (עד דקה)", "Waiting for a free slot at the free AI provider… (up to a minute)"); }, 12000);
       form.querySelector("button").disabled = true;
       try {
         const r = await api("ai_chat", { messages: trimHistory(chat.history) });
+        clearTimeout(t1); clearTimeout(t2);
         typing.remove();
         if (r.need_key) { chat.history.pop(); saveChat(); bubble("assistant", md(T("כדי שאוכל לענות צריך לחבר ספק AI חינמי. זה לוקח דקה:", "Connect a free AI provider first:"))); log.lastChild.querySelector(".pp-msg-body").appendChild(keySetup(() => { closePanel(); openAI(); })); return; }
         chat.history.push({ role: "assistant", content: r.reply }); saveChat();
@@ -389,6 +539,7 @@
         if (r.provider) c.querySelector(".pp-provider").textContent = T("ענה: ", "Answered by: ") + r.provider;
         log.scrollTop = log.scrollHeight;
       } catch (err) {
+        clearTimeout(t1); clearTimeout(t2);
         typing.remove(); chat.history.pop(); saveChat();
         bubble("assistant", `<p class="pp-err"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(err.message)}</p>`);
       } finally { form.querySelector("button").disabled = false; ta.focus(); }
@@ -546,7 +697,8 @@
           <div class="pp-dev-id"><b>${esc(d.name || d.vendor || T("מכשיר לא מזוהה", "Unknown device"))} <button class="pp-rename" title="${T("תן שם למכשיר", "Rename")}" aria-label="${T("תן שם למכשיר", "Rename")}"><i class="fa-solid fa-pen"></i></button></b><span dir="ltr">${esc(d.ip)}</span></div>
           <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
           <div class="pp-dev-meta"><span dir="ltr">${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
-          <div class="pp-dev-actions"></div></div>`);
+          ${schedOf(d) ? `<div class="pp-sched-chip ${schedOf(d).active ? "on" : ""}"><i class="fa-solid fa-moon"></i> ${T("זמן שינה", "Bedtime")} <span dir="ltr">${esc(schedOf(d).start)}–${esc(schedOf(d).end)}</span> · ${esc(daysText(schedOf(d).days))}${schedOf(d).active ? " · " + T("פעיל עכשיו", "on now") : ""}</div>` : ""}
+          <div class="pp-dev-actions"></div><div class="pp-sched-edit"></div></div>`);
         card.querySelector(".pp-rename").addEventListener("click", () => {
           const b = card.querySelector(".pp-dev-id b");
           const inp = el(`<input class="pp-input pp-rename-input" maxlength="40" placeholder="${T("למשל: הטלפון של נועה", "e.g. Kids tablet")}">`);
@@ -576,12 +728,50 @@
             acts.appendChild(b);
           }
         }
+        const sb = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-moon"></i> ${schedOf(d) ? T("ערוך זמן שינה", "Edit bedtime") : T("זמן שינה", "Bedtime")}</button>`);
+        sb.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(schedForm(d)); });
+        acts.appendChild(sb);
         grid.appendChild(card);
       }
     }
+    // ---- bedtime schedules
+    const DAY_NAMES = HE ? ["א", "ב", "ג", "ד", "ה", "ו", "ש"] : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+    const jsToPy = (j) => (j + 6) % 7; // backend days: Monday=0
+    const schedOf = (d) => scheds.find((s) => s.ip === d.ip);
+    function daysText(days) {
+      if (!days || days.length === 7) return T("כל יום", "every day");
+      const js = [0, 1, 2, 3, 4, 5, 6].filter((j) => days.includes(jsToPy(j)));
+      if (js.join() === "0,1,2,3,4") return T("א׳–ה׳", "Sun–Thu");
+      if (js.join() === "1,2,3,4,5") return T("ב׳–ו׳", "Mon–Fri");
+      return js.map((j) => DAY_NAMES[j]).join(" ");
+    }
+    function schedForm(d) {
+      const s = schedOf(d) || { start: "21:30", end: "07:00", days: [0, 1, 2, 3, 4, 5, 6] };
+      const f = el(`<div class="pp-sched-form">
+        <p class="pp-muted pp-small">${T("האינטרנט של המכשיר ינותק אוטומטית בשעות האלה, ויחזור בסופן.", "The device's internet is cut automatically during these hours and comes back afterwards.")}</p>
+        <div class="pp-row"><label>${T("מ-", "From")} <input type="time" class="pp-input" data-s value="${esc(s.start)}"></label><label>${T("עד", "To")} <input type="time" class="pp-input" data-e value="${esc(s.end)}"></label></div>
+        <div class="pp-days">${[0, 1, 2, 3, 4, 5, 6].map((j) => `<button type="button" class="${s.days.includes(jsToPy(j)) ? "on" : ""}" data-j="${j}">${DAY_NAMES[j]}</button>`).join("")}</div>
+        <div class="pp-row-end">${schedOf(d) ? `<button class="pp-btn pp-btn-danger pp-btn-sm" data-del>${T("מחק", "Delete")}</button>` : ""}<button class="pp-btn pp-btn-primary pp-btn-sm" data-save>${T("שמור", "Save")}</button></div></div>`);
+      f.querySelectorAll("[data-j]").forEach((b) => b.addEventListener("click", () => b.classList.toggle("on")));
+      f.querySelector("[data-save]").addEventListener("click", async () => {
+        const days = [...f.querySelectorAll("[data-j].on")].map((b) => jsToPy(+b.dataset.j));
+        if (!days.length) return toast(T("בחר לפחות יום אחד", "Pick at least one day"), "err");
+        try {
+          const r = await api("schedule_set", { id: schedOf(d) && schedOf(d).id, ip: d.ip, name: d.name || d.vendor, start: f.querySelector("[data-s]").value, end: f.querySelector("[data-e]").value, days });
+          scheds = r.schedules; toast(T("זמן השינה נשמר", "Bedtime saved"), "ok"); load();
+        } catch (e) { toast(e.message, "err"); }
+      });
+      const del = f.querySelector("[data-del]");
+      if (del) del.addEventListener("click", async () => { try { scheds = (await api("schedule_delete", { id: schedOf(d).id })).schedules; toast(T("נמחק", "Deleted"), "ok"); load(); } catch (e) { toast(e.message, "err"); } });
+      return f;
+    }
+    let scheds = [];
     async function act(a, msg) { try { await api("action", a); toast(msg, "ok"); load(); } catch (err) { toast(err.message, "err"); } }
     async function load() {
-      try { list = (await api("devices")).devices; render(); }
+      try {
+        const [dv, sc] = await Promise.all([api("devices"), api("schedules").catch(() => ({ schedules: [] }))]);
+        list = dv.devices; scheds = sc.schedules || []; render();
+      }
       catch (err) { grid.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
     }
     search.addEventListener("input", render);
@@ -603,7 +793,7 @@
     time: ["System clock is synchronized", "System clock is not synchronized"], memory: ["Memory is fine", "Memory is under pressure"],
     messages: ["No Pi-hole diagnosis messages", "Pi-hole has diagnosis messages"], reboot: ["", "Updates are waiting for a reboot"],
   };
-  const diagLabel = (ch) => (HE || !DIAG_EN[ch.id] ? ch.label : DIAG_EN[ch.id][ch.ok ? 0 : 1] || ch.label);
+  const diagLabel = (ch) => ch.label || (DIAG_EN[ch.id] ? DIAG_EN[ch.id][ch.ok ? 0 : 1] : ch.id);
   function diagHtml(af) {
     if (!af) return "";
     const items = af.checks || [];
@@ -763,9 +953,11 @@
     injectNavbar();
     injectFab();
     injectHero();
+    pollEvents(true);
+    setInterval(() => { if (!document.hidden) pollEvents(false); }, 60000);
     const m = location.hash.match(/^#pp-(\w+)/);
     if (m) { const t = TOOLS.find((x) => x.id === m[1]); if (t) t.open(); }
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings };
+  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openPower: () => openMenu($('#pp-nav [data-act="power"]'), powerItems()), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();

@@ -9,7 +9,8 @@ if not sent or sent ~= mg.request_info.csrf_token then return fail("csrf") end
 local qs = mg.request_info.query_string or ""
 local ep = qs:match("^ep=([a-z_]+)") or qs:match("&ep=([a-z_]+)")
 if not ep then return fail("bad endpoint") end
-local method = (qs:match("[?&]?m=p") and "POST") or "GET"
+local method = (qs:match("&m=p") and "POST") or "GET"
+local lang = (qs:match("&lang=en") and "en") or "he"
 local body = qs:match("[&]d=([^&]*)")
 body = body and mg.url_decode(body) or "{}"
 if #body == 0 then body = "{}" end
@@ -23,7 +24,8 @@ local f = io.open(fn, "w")
 if not f then return fail("tmp") end
 f:write(body)
 f:close()
-local cmd = "curl -s -m 170 -X POST -H 'Content-Type: application/json' -H 'X-Orig-Method: " .. method ..
+local cmd = "curl -s -m 170 -X POST -H 'Content-Type: application/json' -H 'X-Lang: " .. lang ..
+  "' -H 'X-Orig-Method: " .. method ..
   "' -H 'X-Plus-Token: " .. tok .. "' --data-binary @" .. fn .. " http://127.0.0.1:8095/" .. ep
 local p = io.popen(cmd)
 local out = p and p:read("*a") or ""
