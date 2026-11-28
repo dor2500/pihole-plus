@@ -75,6 +75,10 @@ def plus_api(ep, body):
                 "temp": 41.0, "uptime": 21 * 86400 + 5 * 3600, "services": [{"unit": l, "label": l, "state": s} for l, s in svc],
                 "updates": {"count": 3, "checked": now - 3600, "packages": ["curl", "openssl", "tzdata"],
                             "job": {"running": False, "started": 0, "finished": 0, "ok": None}},
+                "pihole": {"update": False, "components": [{"name": "Pi-hole", "local": "v6.6", "remote": "v6.6", "update": False},
+                                                          {"name": "Web", "local": "v6.6.1", "remote": "v6.6.1", "update": False},
+                                                          {"name": "FTL", "local": "v6.9", "remote": "v6.9", "update": False}]},
+                "plus_version": "1.4.0",
                 "reboot_required": False, "fail2ban_banned": 2,
                 "autofix": {"enabled": True, "last_run": now - 240, "checks": [
                     {"id": "dns", "level": "ok", "ok": True, "label": "פענוח DNS עובד" if he else "DNS resolution works"},
@@ -83,9 +87,14 @@ def plus_api(ep, body):
                     {"id": "disk", "level": "ok", "ok": True, "label": "מקום פנוי בדיסק: 87%" if he else "Free disk space: 87%"},
                     {"id": "failed_units", "level": "ok", "ok": True, "label": "אין רכיבי מערכת שנכשלו" if he else "No failed system units"},
                     {"id": "time", "level": "ok", "ok": True, "label": "שעון המערכת מסונכרן" if he else "System clock is synchronized"},
+                    {"id": "plus", "level": "ok", "ok": True, "label": "Pi-hole Plus מותקן ושלם (שורד עדכונים)" if he else "Pi-hole Plus is installed and intact (survives updates)"},
                     {"id": "memory", "level": "warn", "ok": False, "fixable": False, "label": "ה-Swap כמעט מלא (92%): השרת עלול להיות איטי" if he else "Swap is almost full (92%): the server may be slow"}],
                     "log": [{"t": now - 3 * 86400, "ok": True, "msg": "Plex הופעל מחדש אחרי שנעצר" if he else "Restarted Plex after it stopped"},
                             {"t": now - 6 * 86400, "ok": True, "msg": "רשימות החסימה היו בנות 11 ימים ועודכנו" if he else "Blocklists were 11 days old and were updated"}]}}
+    if ep == "backups":
+        return {"dir": "/var/backups/pihole-plus", "auto": True, "backups": [
+            {"name": f"b{i}.tar.gz", "size": 412000 + i * 900, "time": now - i * 86400 - 3000, "reason": r}
+            for i, r in enumerate(["daily", "pre-update", "daily", "daily"])]}
     if ep == "devices":
         out = []
         for i, (name, vendor, last_ip, blocked, q) in enumerate(DEVICES):

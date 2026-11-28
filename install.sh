@@ -78,6 +78,11 @@ systemctl daemon-reload
 "$DEST/apply.sh"
 systemctl enable --now pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer >/dev/null
 systemctl restart pihole-plus.service
+# OS upgrades run from a terminal re-apply too (Pi-hole updates are caught by the path unit)
+cat > /etc/apt/apt.conf.d/99pihole-plus <<'APT'
+// Pi-hole Plus: re-apply the web interface after package changes
+DPkg::Post-Invoke { "[ -x /opt/pihole-plus/apply.sh ] && /opt/pihole-plus/apply.sh >/dev/null 2>&1 || true"; };
+APT
 
 if [ "$KEEP_THEME" = 0 ]; then
   say "setting Pi-hole base theme to default-dark, full-width layout (use --keep-theme to skip)"

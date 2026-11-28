@@ -224,7 +224,25 @@
                                     : T("הגדר כניסה עם טביעת אצבע", "Set up fingerprint login"),
                       opts.has_keys ? "" : T("פעם ראשונה: עובר לכתובת המאובטחת", "First time: moves to the secure address"));
       b.addEventListener("click", () => { location.href = opts.https_url + (opts.has_keys ? "?pp_bio=1" : "?pp_setup=1"); });
-      place(b);
+      const w = place(b);
+      // does this device reach the secure name (Pi-hole DNS answers it with this server's home address, or
+      // Tailscale)? Load the logo from there; only then jump straight to the fingerprint prompt
+      const reach = () => new Promise((res) => {
+        const img = new Image(); const t = setTimeout(() => res(false), 2500);
+        img.onload = () => { clearTimeout(t); res(true); }; img.onerror = () => { clearTimeout(t); res(false); };
+        img.src = new URL("/admin/img/logo.svg?pp=" + Date.now(), opts.https_url).href;
+      });
+      if (await reach()) {
+        if (opts.has_keys && !qs.get("pp_stay")) {
+          const stay = el(`<a href="?pp_stay=1" class="pp-bio-stay">${T("עובר לטביעת אצבע… הישאר עם סיסמה", "Opening fingerprint… stay with password")}</a>`);
+          w.insertBefore(stay, w.lastChild);
+          const t = setTimeout(() => location.replace(opts.https_url + "?pp_bio=1"), 700);
+          stay.addEventListener("click", (e) => { e.preventDefault(); clearTimeout(t); stay.remove(); });
+        }
+      } else {
+        b.disabled = true;
+        w.insertBefore(el(`<p class="pp-bio-note"><i class="fa-solid fa-circle-info"></i> ${T("המכשיר הזה לא משתמש ב-Pi-hole כשרת DNS, אז טביעת אצבע לא זמינה בו. בטלפון בבית היא עובדת.", "This device doesn't use Pi-hole as its DNS, so fingerprint login isn't available here. It works on phones at home.")}</p>`), w.lastChild);
+      }
       return;
     }
     // 2. secure address but this browser can't do passkeys (e.g. an in-app browser)
@@ -399,7 +417,7 @@
   function openBell(anchor) {
     store.set(seenKey, String(Math.floor(Date.now() / 1000)));
     const badge = $("#pp-nav .pp-dotcount"); if (badge) badge.hidden = true;
-    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt", internet: "fa-wifi", device: "fa-circle-plus" };
+    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt", internet: "fa-wifi", device: "fa-circle-plus", update: "fa-download", backup: "fa-box-archive" };
     const items = lastEvents.length ? lastEvents.slice(0, 12).map((e) => ({ html: `<div class="pp-event"><i class="fa-solid ${icon[e.kind] || "fa-circle-info"} ${e.ok ? "" : "pp-err"}"></i><span>${esc(e.msg)}<small>${ago(e.t)}</small></span></div>` }))
       : [{ html: `<div class="pp-event pp-muted">${T("אין התראות עדיין. כאן יופיעו תיקונים אוטומטיים ואירועי זמן שינה.", "No notifications yet. Self-repairs and bedtime events show up here.")}</div>` }];
     openMenu(anchor, [{ html: `<div class="pp-menu-title">${T("התראות", "Notifications")}</div>` }, ...items], "pp-menu-wide");
@@ -421,6 +439,9 @@
       { icon: "fa-pause", label: T("השהה חסימה ל-5 דקות", "Pause blocking for 5 minutes"), kind: T("פעולה", "Action"), run: () => api("action", { action: "pause_blocking", minutes: 5 }).then(() => toast(T("החסימה מושהית", "Blocking paused"), "ok")) },
       { icon: "fa-play", label: T("הפעל חסימה", "Resume blocking"), kind: T("פעולה", "Action"), run: () => api("action", { action: "resume_blocking" }).then(() => toast(T("החסימה פעילה", "Blocking on"), "ok")) },
       { icon: "fa-power-off", label: T("הפעלה מחדש וכיבוי…", "Restart & power…"), kind: T("פעולה", "Action"), run: () => openMenu($('#pp-nav [data-act="power"]'), powerItems()) },
+      { icon: "fa-box-archive", label: T("גבה עכשיו", "Back up now"), kind: T("פעולה", "Action"), run: () => api("backup_now", {}).then(() => toast(T("הגיבוי נשמר ✓", "Backup saved ✓"), "ok")) },
+      { icon: "fa-pause", label: T("השהה חסימה לשעה", "Pause blocking for 1 hour"), kind: T("פעולה", "Action"), run: () => api("action", { action: "pause_blocking", minutes: 60 }).then(() => toast(T("החסימה מושהית לשעה", "Blocking paused for an hour"), "ok")) },
+      { icon: "fa-stethoscope", label: T("הרץ אבחון ותיקון", "Run diagnostics & repair"), kind: T("פעולה", "Action"), run: () => api("autofix_run", {}).then(() => { toast(T("האבחון הסתיים", "Diagnostics finished"), "ok"); openHealth(); }) },
       { icon: "fa-shield-halved", label: T("ציון אבטחה", "Security score"), kind: T("כלי", "Tool"), run: () => api("security").then(openSecurity) },
       { icon: "fa-circle-half-stroke", label: T("החלף מצב בהיר/כהה", "Toggle light/dark"), kind: T("תצוגה", "View"), run: toggleTheme },
       { icon: "fa-language", label: T("Switch to English", "עבור לעברית"), kind: T("תצוגה", "View"), run: () => { store.set("pp_lang", HE ? "en" : "he"); location.reload(); } },
@@ -1109,6 +1130,40 @@
     }));
   }
 
+  // automatic daily backups (Pi-hole Teleporter + Pi-hole Plus settings and fingerprints), one-tap restore
+  async function renderBackups(box) {
+    if (!box) return;
+    let b;
+    try { b = await api("backups"); } catch (e) { box.textContent = e.message; return; }
+    const why = { daily: T("יומי", "daily"), manual: T("ידני", "manual"), "pre-update": T("לפני עדכון", "before update"), "pre-restore": T("לפני שחזור", "before restore") };
+    const list = b.backups.slice(0, 6).map((x) => `<div class="pp-maint-row"><div><b dir="ltr">${new Date(x.time * 1000).toLocaleString(HE ? "he-IL" : "en-GB", { dateStyle: "short", timeStyle: "short" })}</b>
+        <span class="pp-muted pp-small">${esc(why[x.reason] || x.reason)} · <span dir="ltr">${fmtBytes(x.size)}</span></span></div>
+        <button class="pp-btn pp-btn-ghost pp-btn-sm" data-restore="${esc(x.name)}"><i class="fa-solid fa-clock-rotate-left"></i> ${T("שחזר", "Restore")}</button></div>`).join("");
+    box.classList.remove("pp-muted");
+    box.innerHTML = `<div class="pp-maint">
+      <div class="pp-maint-row"><div><b>${T("גיבוי אוטומטי כל יום", "Automatic daily backup")}</b><span class="pp-muted pp-small">${T("רשימות, קבוצות, מכשירים, הגדרות וטביעות אצבע. נשמרים 14 אחרונים, וגם לפני כל עדכון.", "Lists, groups, devices, settings and fingerprints. Keeps the last 14, plus one before every update.")}</span></div>
+        <label class="pp-switch"><input type="checkbox" data-bauto ${b.auto ? "checked" : ""}><span></span></label></div>
+      <div class="pp-maint-row"><div><b>${b.backups.length ? T(`${b.backups.length} גיבויים שמורים`, `${b.backups.length} backups saved`) : T("אין גיבויים עדיין", "No backups yet")}</b><span class="pp-muted pp-small" dir="ltr">${esc(b.dir)}</span></div>
+        <button class="pp-btn pp-btn-primary pp-btn-sm" data-bnow><i class="fa-solid fa-box-archive"></i> ${T("גבה עכשיו", "Back up now")}</button></div>
+      ${list}</div>`;
+    box.querySelector("[data-bnow]").addEventListener("click", async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api("backup_now", {}); toast(T("הגיבוי נשמר ✓", "Backup saved ✓"), "ok"); } catch (err) { toast(err.message, "err"); }
+      renderBackups(box);
+    });
+    box.querySelector("[data-bauto]").addEventListener("change", async (e) => {
+      try { await api("backup_set", { auto: e.target.checked }); toast(e.target.checked ? T("גיבוי אוטומטי הופעל", "Auto backup on") : T("גיבוי אוטומטי כבוי", "Auto backup off"), "ok"); }
+      catch (err) { e.target.checked = !e.target.checked; toast(err.message, "err"); }
+    });
+    box.querySelectorAll("[data-restore]").forEach((btn) => btn.addEventListener("click", async () => {
+      if (!(await confirmBox(T("לשחזר את הגיבוי?", "Restore this backup?"), T("הגדרות Pi-hole Plus (שמות מכשירים, זמני שינה, AI, טביעות אצבע) יחזרו למצב של הגיבוי. גיבוי של המצב הנוכחי נשמר קודם.", "Pi-hole Plus settings (device names, bedtimes, AI, fingerprints) go back to this backup. The current state is backed up first."), T("שחזר", "Restore")))) return;
+      const withPihole = await confirmBox(T("לשחזר גם את Pi-hole?", "Restore Pi-hole too?"), T("גם רשימות החסימה, הקבוצות וההגדרות של Pi-hole יחזרו למצב של הגיבוי.", "Pi-hole's blocklists, groups and settings also go back to this backup."), T("כן, גם Pi-hole", "Yes, Pi-hole too"), true);
+      btn.disabled = true;
+      try { await api("backup_restore", { name: btn.dataset.restore, pihole: withPihole }); toast(T("שוחזר ✓", "Restored ✓"), "ok"); setTimeout(() => location.reload(), 2500); }
+      catch (err) { btn.disabled = false; toast(err.message, "err"); }
+    }));
+  }
+
   function openHealth() {
     const c = el(`<div class="pp-health pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton"></div></div>`);
     const p = openPanel("health", T("בריאות השרת", "Server health"), "fa-heart-pulse", c, { wide: true });
@@ -1130,15 +1185,20 @@
           <div class="pp-maint">
             <div class="pp-maint-row"><div><b>${u.job.running ? T("מעדכן עכשיו...", "Updating now...") : u.count == null ? T("בודק עדכונים...", "Checking...") : u.count ? T(`${u.count} עדכוני מערכת ממתינים`, `${u.count} updates pending`) : T("המערכת מעודכנת ✓", "System up to date ✓")}</b>
               <span class="pp-muted pp-small">${u.checked ? T("נבדק ", "checked ") + ago(u.checked) : ""}${h.reboot_required ? " · " + T("נדרשת הפעלה מחדש", "reboot required") : ""}</span></div>
-              <button class="pp-btn pp-btn-primary pp-btn-sm" data-m="update" ${u.job.running || !u.count ? "disabled" : ""}><i class="fa-solid fa-download"></i> ${T("עדכן עכשיו", "Update now")}</button></div>
+              <button class="pp-btn pp-btn-primary pp-btn-sm" data-m="update" ${u.job.running || !(u.count || (h.pihole && h.pihole.update)) ? "disabled" : ""}><i class="fa-solid fa-download"></i> ${T("עדכן עכשיו", "Update now")}</button></div>
+            ${h.pihole && h.pihole.components.length ? `<div class="pp-maint-row"><div><b>${h.pihole.update ? T("גרסה חדשה של Pi-hole זמינה", "A new Pi-hole version is available") : T("Pi-hole מעודכן ✓", "Pi-hole up to date ✓")}</b>
+              <span class="pp-muted pp-small" dir="ltr">${h.pihole.components.map((x) => `${esc(x.name)} ${esc(x.local || "?")}${x.update ? " → " + esc(x.remote) : ""}`).join(" · ")} · Plus v${esc(h.plus_version || "")}</span></div>
+              <span class="pp-status pp-st-good" title="${T("אחרי כל עדכון Pi-hole Plus מתקין את עצמו מחדש ובודק שהכל עובד", "After every update Pi-hole Plus re-applies itself and checks everything")}"><i class="fa-solid fa-shield-heart"></i> ${T("שורד עדכונים", "Survives updates")}</span></div>` : ""}
             <div class="pp-maint-row"><div><b>${T("רשימות חסימה", "Blocklists")}</b><span class="pp-muted pp-small">${T("מתעדכנות אוטומטית פעם בשבוע", "auto-updated weekly")}</span></div>
               <button class="pp-btn pp-btn-ghost pp-btn-sm" data-m="gravity"><i class="fa-solid fa-rotate"></i> ${T("עדכן רשימות", "Update lists")}</button></div>
             <div class="pp-maint-row"><div><b>${T("שרת DNS", "DNS server")}</b><span class="pp-muted pp-small">${T("אם אתרים נטענים לאט או לא בכלל", "if sites load slowly")}</span></div>
               <button class="pp-btn pp-btn-ghost pp-btn-sm" data-m="dns"><i class="fa-solid fa-power-off"></i> ${T("הפעל מחדש", "Restart")}</button></div>
             ${h.fail2ban_banned != null ? `<div class="pp-maint-row"><div><b>Fail2Ban</b><span class="pp-muted pp-small">${T("כתובות חסומות כרגע אחרי ניסיונות פריצה", "currently banned IPs")}: ${h.fail2ban_banned}</span></div></div>` : ""}
-          </div><pre class="pp-log" ${u.job.running || u.job.finished ? "" : "hidden"}></pre>`;
+          </div><pre class="pp-log" ${u.job.running || u.job.finished ? "" : "hidden"}></pre>
+          <h5>${T("גיבויים", "Backups")}</h5><div class="pp-backups pp-muted">${T("טוען...", "Loading...")}</div>`;
         c.innerHTML = html;
         bindDiag(c, load);
+        renderBackups(c.querySelector(".pp-backups"));
         c.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", async () => {
           const m = b.dataset.m;
           const conf = { update: [T("לעדכן את המערכת?", "Update system?"), T("זה יכול לקחת כמה דקות. השרת ימשיך לעבוד בזמן העדכון.", "This may take a few minutes.")],

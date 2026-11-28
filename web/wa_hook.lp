@@ -13,6 +13,7 @@ if qs:find("ppwa=", 1, true) then
     local tok = tf and tf:read("*l") or ""
     if tf then tf:close() end
     tok = tok:gsub("[^0-9a-f]", "")
+    local cip = (mg.request_info.remote_addr or ""):gsub("[^0-9a-fA-F:.]", "")
     math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
     local fn = "/var/lib/pihole-plus/tmp/wa-" .. tostring(math.random(100000000, 999999999)) .. ".json"
     local f = io.open(fn, "w")
@@ -21,7 +22,7 @@ if qs:find("ppwa=", 1, true) then
       f:write(body)
       f:close()
       local p = io.popen("curl -s -m 30 -X POST -H 'Content-Type: application/json' -H 'X-Lang: " .. lang ..
-        "' -H 'X-Plus-Token: " .. tok .. "' --data-binary @" .. fn .. " http://127.0.0.1:8095/" .. ep)
+        "' -H 'X-Client-IP: " .. cip .. "' -H 'X-Plus-Token: " .. tok .. "' --data-binary @" .. fn .. " http://127.0.0.1:8095/" .. ep)
       out = p and p:read("*a") or ""
       if p then p:close() end
       os.remove(fn)

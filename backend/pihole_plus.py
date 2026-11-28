@@ -29,7 +29,9 @@ UPDATE_LOG = "/var/log/pihole-plus-update.log"
 FTL = "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
+BACKUP_DIR = "/var/backups/pihole-plus"
+APPLY = "/opt/pihole-plus/apply.sh"
 
 # OpenAI-compatible chat endpoints. "keyless" providers work without any sign-up.
 PROVIDERS = {
@@ -218,6 +220,21 @@ def refresh_updates(run_apt_update=True):
         log("updates check failed:", e)
 
 
+def pihole_versions():
+    """Pi-hole core/web/FTL: installed vs. newest release (FTL checks GitHub itself)."""
+    out, upd = [], False
+    try:
+        v = ftl.call("GET", "/info/version").get("version", {})
+        for k, name in (("core", "Pi-hole"), ("web", "Web"), ("ftl", "FTL")):
+            loc, rem = (v.get(k) or {}).get("local") or {}, (v.get(k) or {}).get("remote") or {}
+            new = bool(rem.get("version") and loc.get("version") and rem["version"] != loc["version"])
+            upd = upd or new
+            out.append({"name": name, "local": loc.get("version"), "remote": rem.get("version"), "update": new})
+    except Exception:
+        pass
+    return {"components": out, "update": upd}
+
+
 def updates_loop():
     time.sleep(30)
     while True:
@@ -294,13 +311,15 @@ def health():
         "services": services,
         "updates": {"count": _updates_cache["count"], "checked": int(_updates_cache["checked"]),
                     "packages": _updates_cache["packages"], "job": dict(_update_job)},
+        "pihole": pihole_versions(),
+        "plus_version": VERSION,
         "reboot_required": os.path.exists("/var/run/reboot-required"),
         "fail2ban_banned": banned,
         "autofix": autofix_state(),
     }
 
 
-def run_system_update():
+def run_system_update(pihole=True):
     if _update_job["running"]:
         return {"status": "already_running"}
 
@@ -309,16 +328,31 @@ def run_system_update():
         env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
         ok = True
         with open(UPDATE_LOG, "w") as logf:
-            for cmd in (["apt-get", "update"],
-                        ["apt-get", "-y", "-o", "Dpkg::Options::=--force-confdef",
-                         "-o", "Dpkg::Options::=--force-confold", "full-upgrade"],
-                        ["apt-get", "-y", "autoremove"]):
+            logf.write("$ backup (before the update)\n")
+            try:
+                logf.write("  " + backup_now("pre-update")["name"] + "\n")
+            except Exception as e:
+                logf.write(f"  backup failed: {e}\n")
+            cmds = [["apt-get", "update"],
+                    ["apt-get", "-y", "-o", "Dpkg::Options::=--force-confdef",
+                     "-o", "Dpkg::Options::=--force-confold", "full-upgrade"],
+                    ["apt-get", "-y", "autoremove"]]
+            if pihole and pihole_versions()["update"]:
+                cmds.append(["pihole", "-up"])
+            for cmd in cmds:
                 logf.write(f"\n$ {' '.join(cmd)}\n")
                 logf.flush()
-                r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env)
+                r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
                 if r.returncode != 0:
                     ok = False
                     break
+            logf.write("\n$ Pi-hole Plus: re-apply and verify\n")
+            logf.flush()
+            try:
+                for c in post_update_verify():
+                    logf.write(("  OK   " if c["ok"] else "  FAIL ") + L(c["he"], c["en"]) + "\n")
+            except Exception as e:
+                logf.write(f"  verify failed: {e}\n")
         _update_job.update(running=False, finished=int(time.time()), ok=ok)
         refresh_updates(False)
 
@@ -955,8 +989,187 @@ def run_checks(fix=False):
     if os.path.exists("/var/run/reboot-required"):
         add("reboot", "warn", "עדכונים מחכים להפעלה מחדש של השרת", "Updates are waiting for a server reboot", True)
 
+    # 11. Pi-hole Plus itself survived updates: web files, header hook, HTTPS cert, home DNS name
+    try:
+        issues = plus_integrity()
+        if issues and fix:
+            plus_repair(issues)
+            issues = plus_integrity()
+            if not issues:
+                af_log("Pi-hole Plus הותקן מחדש אחרי עדכון", "Pi-hole Plus re-applied after an update")
+                add("plus", "ok", "Pi-hole Plus שוחזר אחרי עדכון", "Pi-hole Plus restored after an update", True, True)
+        if not any(c["id"] == "plus" for c in checks):
+            if issues:
+                add("plus", "warn", "Pi-hole Plus צריך תיקון: " + ", ".join(i[1] for i in issues),
+                    "Pi-hole Plus needs a repair: " + ", ".join(i[2] for i in issues), True)
+            else:
+                add("plus", "ok", "Pi-hole Plus מותקן ושלם (שורד עדכונים)", "Pi-hole Plus is installed and intact (survives updates)")
+    except Exception as e:
+        log("integrity check:", e)
+
     _af.update(checks=checks, last_run=int(time.time()))
     return checks
+
+
+def plus_integrity():
+    """What a Pi-hole or system update could have undone. Returns [(id, he, en)]."""
+    issues = []
+    web = "/var/www/html/admin"
+    try:
+        hdr = open(f"{web}/scripts/lua/header.lp", encoding="utf-8", errors="replace").read()
+    except Exception:
+        hdr = ""
+    if "PIHOLE-PLUS START" not in hdr or not os.path.exists(f"{web}/plus/plus.js") or not os.path.exists(f"{web}/plus/wa_hook.lp"):
+        issues.append(("web", "קבצי הממשק", "interface files"))
+    dom = read_json(CONFIG_FILE, {}).get("https_domain", "")
+    if dom:
+        try:
+            cert = open(f"{CONF_DIR}/ts.crt").read().strip()
+            first = cert.split("-----END CERTIFICATE-----")[0]
+            if first and first not in open("/etc/pihole/tls.pem").read():
+                issues.append(("tls", "תעודת HTTPS", "HTTPS certificate"))
+        except Exception:
+            pass
+        hosts = dns_hosts()
+        if hosts is not None and not any(dom in h.split()[1:] for h in hosts):
+            issues.append(("dns", "כתובת הבית לטביעת אצבע", "home name for fingerprint login"))
+        if not csp_has(dom):
+            issues.append(("csp", "מעבר אוטומטי לטביעת אצבע", "automatic jump to fingerprint login"))
+    return issues
+
+
+def plus_repair(issues):
+    ids = {i[0] for i in issues}
+    if "web" in ids:
+        subprocess.run([APPLY], capture_output=True, timeout=60)
+    dom = read_json(CONFIG_FILE, {}).get("https_domain", "")
+    if "dns" in ids and dom:
+        ensure_lan_dns(dom)
+    if "csp" in ids and dom and ensure_csp(dom) and "tls" not in ids:
+        threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+    if "tls" in ids and dom:
+        try:
+            subprocess.run(["cp", "-a", "/etc/pihole/tls.pem", f"{CONF_DIR}/tls.pem.replaced"])
+            pem = open(f"{CONF_DIR}/ts.key").read() + open(f"{CONF_DIR}/ts.crt").read()
+            with open("/etc/pihole/tls.pem", "w") as f:
+                f.write(pem)
+            subprocess.run(["chown", "pihole:pihole", "/etc/pihole/tls.pem"])
+            os.chmod("/etc/pihole/tls.pem", 0o600)
+            subprocess.run(["pihole-FTL", "--config", "webserver.domain", dom], capture_output=True)
+            threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+        except Exception as e:
+            log("tls repair:", e)
+
+
+def post_update_verify():
+    """Runs right after an update: re-apply the interface, then repair anything the update undid."""
+    subprocess.run([APPLY], capture_output=True, timeout=60)
+    time.sleep(3)
+    checks = autofix_run(fix=True)["checks"]
+    bad = [c for c in checks if not c["ok"]]
+    if bad:
+        af_log("אחרי העדכון: " + ", ".join(c["he"] for c in bad), "After the update: " + ", ".join(c["en"] for c in bad), ok=False, kind="update")
+    else:
+        af_log("העדכון הסתיים, כל התכונות נבדקו ועובדות", "Update finished, every feature checked and working", kind="update")
+    return checks
+
+
+# --------------------------------------------------------------------------- backups
+BACKUP_KEEP = 14
+
+
+def backups():
+    out = []
+    try:
+        for n in sorted(os.listdir(BACKUP_DIR), reverse=True):
+            if n.endswith(".tar.gz"):
+                st = os.stat(os.path.join(BACKUP_DIR, n))
+                out.append({"name": n, "size": st.st_size, "time": int(st.st_mtime),
+                            "reason": n[:-7].split("_", 1)[1] if "_" in n else ""})
+    except FileNotFoundError:
+        pass
+    return {"backups": out, "dir": BACKUP_DIR, "auto": read_json(CONFIG_FILE, {}).get("auto_backup", True)}
+
+
+def backup_now(reason="manual"):
+    """Pi-hole Teleporter archive (lists, groups, clients, settings) + all Pi-hole Plus settings and passkeys."""
+    import shutil
+    import tarfile
+    import tempfile
+    reason = re.sub(r"[^a-z-]", "", str(reason or "manual"))[:20] or "manual"
+    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+    name = datetime.now().strftime("%Y%m%d-%H%M%S") + "_" + reason + ".tar.gz"
+    tmp = tempfile.mkdtemp(prefix="pp-bak-")
+    try:
+        subprocess.run(["pihole-FTL", "--teleporter"], cwd=tmp, capture_output=True, timeout=120)
+        with tarfile.open(os.path.join(BACKUP_DIR, name), "w:gz") as t:
+            for f in os.listdir(tmp):
+                if f.endswith(".zip"):
+                    t.add(os.path.join(tmp, f), arcname="pihole-teleporter.zip")
+            t.add(CONF_DIR, arcname="pihole-plus", filter=lambda ti: None if ti.name.endswith("/token") else ti)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    os.chmod(os.path.join(BACKUP_DIR, name), 0o600)
+    for old in backups()["backups"][BACKUP_KEEP:]:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, old["name"]))
+        except Exception:
+            pass
+    if reason == "manual":
+        af_log("נוצר גיבוי: " + name, "Backup created: " + name, kind="backup")
+    return {"ok": True, "name": name}
+
+
+def backup_restore(body):
+    """Restores Pi-hole Plus settings (and, if asked, Pi-hole's Teleporter archive) from a backup."""
+    import shutil
+    import tarfile
+    import tempfile
+    name = os.path.basename(str(body.get("name") or ""))
+    path = os.path.join(BACKUP_DIR, name)
+    if not name.endswith(".tar.gz") or not os.path.isfile(path):
+        raise ApiError(L("הגיבוי לא נמצא", "Backup not found"))
+    backup_now("pre-restore")
+    tmp = tempfile.mkdtemp(prefix="pp-rst-")
+    try:
+        with tarfile.open(path) as t:
+            for m in t.getmembers():
+                if m.name.startswith("/") or ".." in m.name.split("/") or not (m.isfile() or m.isdir()):
+                    continue
+                t.extract(m, tmp)
+        src = os.path.join(tmp, "pihole-plus")
+        if os.path.isdir(src):
+            for f in os.listdir(src):
+                if f != "token" and os.path.isfile(os.path.join(src, f)):
+                    shutil.copy2(os.path.join(src, f), os.path.join(CONF_DIR, f))
+        tp = os.path.join(tmp, "pihole-teleporter.zip")
+        if body.get("pihole") and os.path.isfile(tp):
+            subprocess.run(["pihole-FTL", "--teleporter", tp], capture_output=True, timeout=180)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    af_log("שוחזר מגיבוי: " + name, "Restored from backup: " + name, kind="backup")
+    threading.Timer(1, lambda: os._exit(0)).start()  # systemd restarts the service with the restored settings
+    return {"ok": True}
+
+
+def backup_set(body):
+    c = read_json(CONFIG_FILE, {})
+    c["auto_backup"] = bool(body.get("auto"))
+    write_json(CONFIG_FILE, c, 0o644)
+    return backups()
+
+
+def backup_loop():
+    time.sleep(300)
+    while True:
+        try:
+            b = backups()
+            last = b["backups"][0]["time"] if b["backups"] else 0
+            if b["auto"] and time.time() - last > 24 * 3600:
+                backup_now("daily")
+        except Exception as e:
+            log("backup loop:", e)
+        time.sleep(3600)
 
 
 def autofix_state():
@@ -1509,6 +1722,23 @@ def client_diag(body):
     return {"ok": True}
 
 
+def _client_resolves_secure(ip):
+    """True when this browser can reach the secure name: it comes over Tailscale, or it uses Pi-hole
+    as its DNS (Pi-hole answers the secure name with this server's LAN address)."""
+    if not ip:
+        return False
+    try:
+        import ipaddress
+        a = ipaddress.ip_address(ip.replace("::ffff:", ""))
+        if a in ipaddress.ip_network("100.64.0.0/10") or a.is_loopback:
+            return True
+        r = ftl.call("GET", "/queries?" + urllib.parse.urlencode({"client_ip": str(a), "length": 1,
+                                                                   "from": int(time.time()) - 6 * 3600}))
+        return bool(r.get("queries"))
+    except Exception:
+        return False
+
+
 def wa_login_begin(body):
     rp, origin = (body.get("rp") or "").lower(), body.get("origin") or ""
     if body.get("diag"):
@@ -1518,7 +1748,8 @@ def wa_login_begin(body):
     if secure and rp != secure:
         # opened at the plain address (e.g. http://192.168.1.10): point the login page to the secure name
         return {"none": True, "https_url": f"https://{secure}/admin/login",
-                "has_keys": any(k["rp"] == secure for k in _passkeys()["keys"])}
+                "has_keys": any(k["rp"] == secure for k in _passkeys()["keys"]),
+                "auto": _client_resolves_secure(getattr(_tl, "client", ""))}
     if not keys:
         return {"none": True}
     ch = _wa_new_challenge("login", rp, origin)
@@ -1603,6 +1834,8 @@ def https_setup(body=None):
                              "Enable HTTPS Certificates at the bottom of the DNS page in the Tailscale admin console"))
         raise ApiError(L("יצירת התעודה נכשלה: ", "Certificate request failed: ") + msg[-200:])
     ensure_lan_dns(dom)
+    if ensure_csp(dom):
+        threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
     pem = open(tmp_k).read() + open(tmp_c).read()
     cur = open("/etc/pihole/tls.pem").read() if os.path.exists("/etc/pihole/tls.pem") else ""
     if cur == pem and read_json(CONFIG_FILE, {}).get("https_domain") == dom:
@@ -1629,6 +1862,54 @@ def lan_ip():
     return ""
 
 
+def dns_hosts():
+    """Pi-hole's local DNS records (dns.hosts) from pihole.toml; None when it can't be read."""
+    try:
+        import tomllib
+        with open("/etc/pihole/pihole.toml", "rb") as f:
+            return list((tomllib.load(f).get("dns") or {}).get("hosts") or [])
+    except Exception:
+        pass
+    try:  # Python < 3.11: the CLI prints JSON for an empty list, "[ a b ]" otherwise
+        cur = subprocess.run(["pihole-FTL", "--config", "dns.hosts"], capture_output=True, text=True, timeout=20).stdout.strip()
+        return json.loads(cur)
+    except Exception:
+        return None
+
+
+def _toml_webserver_headers():
+    try:
+        import tomllib
+        with open("/etc/pihole/pihole.toml", "rb") as f:
+            return list((tomllib.load(f).get("webserver") or {}).get("headers") or [])
+    except Exception:
+        return None
+
+
+def csp_has(dom):
+    h = _toml_webserver_headers()
+    if h is None:
+        return True  # can't tell: don't report a problem
+    csp = [x for x in h if x.lower().startswith("content-security-policy:")]
+    return not csp or any(f"https://{dom}" in x for x in csp)
+
+
+def ensure_csp(dom):
+    """Lets the login page at the plain address test whether this device can reach the secure name (it loads
+    the Pi-hole logo from there). The secure name is this same server. Returns True when the header changed."""
+    h = _toml_webserver_headers()
+    if not h or csp_has(dom):
+        return False
+    new = []
+    for x in h:
+        if x.lower().startswith("content-security-policy:") and "default-src 'self'" in x:
+            x = x.replace("default-src 'self'", f"default-src 'self' https://{dom}", 1)
+        new.append(x)
+    r = subprocess.run(["pihole-FTL", "--config", "webserver.headers", json.dumps(new)], capture_output=True, text=True, timeout=30)
+    log("CSP:", "added " + dom if r.returncode == 0 else r.stderr[-200:])
+    return r.returncode == 0
+
+
 def ensure_lan_dns(dom):
     """Make Pi-hole answer the secure name with the home IP, so phones at home reach the server directly
     over the LAN (no Tailscale app needed) while the certificate still matches the name."""
@@ -1638,9 +1919,10 @@ def ensure_lan_dns(dom):
     entry = f"{ip} {dom}"
     try:
         # pihole-FTL's own CLI (we run as root); the API refuses config changes from a CLI-password session
-        cur = subprocess.run(["pihole-FTL", "--config", "dns.hosts"], capture_output=True, text=True, timeout=20).stdout.strip()
-        hosts = json.loads(cur) if cur.startswith("[") else []
-        new = [h for h in hosts if not (len(h.split()) >= 2 and dom in h.split()[1:])] + [entry]
+        hosts = dns_hosts()
+        if hosts is None:
+            return  # can't read the current list: never overwrite it blindly
+        new =[h for h in hosts if not (len(h.split()) >= 2 and dom in h.split()[1:])] + [entry]
         if new != hosts:
             r = subprocess.run(["pihole-FTL", "--config", "dns.hosts", json.dumps(new)], capture_output=True, text=True, timeout=30)
             log("local DNS:", entry, "ok" if r.returncode == 0 else r.stderr[-200:])
@@ -2198,6 +2480,7 @@ READ_ONLY = {
     "https_status": lambda b: https_status(),
     "security": lambda b: security_score(),
     "autofix": lambda b: autofix_state(),
+    "backups": lambda b: backups(),
 }
 MUTATING = {
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
@@ -2218,6 +2501,9 @@ MUTATING = {
     "wa_delete": wa_delete,
     "https_setup": https_setup,
     "client_diag": client_diag,
+    "backup_now": lambda b: backup_now("manual"),
+    "backup_restore": backup_restore,
+    "backup_set": backup_set,
 }
 
 
@@ -2246,6 +2532,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 _tl.lang = "en" if self.headers.get("X-Lang") == "en" else "he"
+                _tl.client = re.sub(r"[^0-9a-fA-F:.]", "", self.headers.get("X-Client-IP") or "")
                 return self._send(200, (wa_login_begin if ep == "wa_login_begin" else wa_login_finish)(body))
             except ApiError as e:
                 return self._send(200, {"error": str(e)})
@@ -2296,6 +2583,7 @@ def main():
     threading.Thread(target=netmon_loop, daemon=True).start()
     threading.Thread(target=focus_loop, daemon=True).start()
     threading.Thread(target=https_renew_loop, daemon=True).start()
+    threading.Thread(target=backup_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

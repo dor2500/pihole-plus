@@ -19,6 +19,7 @@ systemctl disable --now pihole-plus.service pihole-plus-apply.path pihole-plus-a
 rm -f /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
       /etc/systemd/system/pihole-plus-apply.path /etc/systemd/system/pihole-plus-apply.timer
 systemctl daemon-reload
+rm -f /etc/apt/apt.conf.d/99pihole-plus
 
 HDR=/var/www/html/admin/scripts/lua/header.lp
 [ -f "$HDR" ] && sed -i '/<!-- PIHOLE-PLUS START -->/,/<!-- PIHOLE-PLUS END -->/d' "$HDR"
