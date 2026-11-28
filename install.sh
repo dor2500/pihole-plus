@@ -61,12 +61,12 @@ cp -a "$SRC_DIR/apply.sh" "$SRC_DIR/uninstall.sh" "$SRC_DIR/install.sh" "$DEST/"
 chown -R root:root "$DEST"
 chmod 755 "$DEST/apply.sh" "$DEST/uninstall.sh" "$DEST/install.sh"
 
-if [ "$FONTS" = 1 ] && [ ! -s "$DEST/web/fonts/rubik-hebrew.woff2" ]; then
-  say "downloading the Rubik font"
+if [ "$FONTS" = 1 ] && [ ! -s "$DEST/web/fonts/heebo-hebrew.woff2" ]; then
+  say "downloading the Heebo font"
   mkdir -p "$DEST/web/fonts"
   for f in hebrew latin; do
-    curl -fsSL -o "$DEST/web/fonts/rubik-$f.woff2" \
-      "https://cdn.jsdelivr.net/npm/@fontsource-variable/rubik@5.2.5/files/rubik-$f-wght-normal.woff2" \
+    curl -fsSL -o "$DEST/web/fonts/heebo-$f.woff2" \
+      "https://cdn.jsdelivr.net/npm/@fontsource-variable/heebo@5.2.5/files/heebo-$f-wght-normal.woff2" \
       || echo "${c_dim}  font download failed, the system font will be used${c_off}"
   done
 fi

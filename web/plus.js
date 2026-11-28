@@ -983,15 +983,13 @@
           b.addEventListener("click", () => act({ action: "unblock_device", ip: d.ip }, T("המכשיר חובר", "Reconnected")));
           acts.appendChild(b);
         } else {
-          const cut = el(`<div class="pp-cut" role="group" aria-label="${T("ניתוק אינטרנט", "Cut internet")}"><span><i class="fa-solid fa-power-off"></i> ${T("נתק", "Cut off")}</span></div>`);
-          acts.appendChild(cut);
-          for (const [m, lab] of [[30, T("30 דק'", "30 min")], [60, T("שעה", "1 hour")], [0, T("עד שאחבר", "Until I say")]]) {
-            const b = el(`<button type="button">${lab}</button>`);
+          for (const [m, lab] of [[30, T("30 דק'", "30m")], [60, T("שעה", "1h")], [0, T("עד שאחבר", "Until I say")]]) {
+            const b = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-power-off"></i> ${lab}</button>`);
             b.addEventListener("click", async () => {
               const ok = await confirmBox(T("לנתק אינטרנט?", "Cut internet?"), `${d.name || d.ip}${m ? T(` ל-${m} דקות`, ` for ${m} min`) : T(" עד שתחבר מחדש", " until reconnected")}`, T("נתק", "Cut off"), true);
               if (ok) act({ action: "block_device", ip: d.ip, minutes: m, name: d.name || d.vendor }, T("האינטרנט נותק", "Internet cut"));
             });
-            cut.appendChild(b);
+            acts.appendChild(b);
           }
         }
         if (!d.blocked) {
