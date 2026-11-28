@@ -711,12 +711,16 @@
     const box = el(`<div class="pp-detail"><div class="pp-skeleton"></div><div class="pp-skeleton short"></div></div>`);
     api("device_detail", { ip: d.ip }).then((r) => {
       if (!r.total) { box.innerHTML = `<p class="pp-muted pp-small">${T("אין פעילות DNS ב-24 השעות האחרונות.", "No DNS activity in the last 24 hours.")}</p>`; return; }
-      const row = (x, blocked) => `<li><span class="pp-ltr" dir="ltr">${esc(x.domain)}</span><small>${fmtNum(x.count)}</small>${blocked ? "" : `<button class="pp-icon-btn pp-btn-xs" data-deny="${esc(x.domain)}" title="${T("חסום את האתר", "Block this site")}" aria-label="${T("חסום את האתר", "Block this site")}"><i class="fa-solid fa-ban"></i></button>`}</li>`;
+      const row = (x, blocked) => `<li><span class="pp-ltr" dir="ltr">${esc(x.domain)}</span><small>${fmtNum(x.count)}</small>${blocked ? `<button class="pp-icon-btn pp-btn-xs pp-tmp-btn" data-tmp="${esc(x.domain)}" title="${T("פתח ל-10 דקות", "Allow for 10 minutes")}" aria-label="${T("פתח ל-10 דקות", "Allow for 10 minutes")}"><i class="fa-solid fa-clock"></i></button>` : `<button class="pp-icon-btn pp-btn-xs" data-deny="${esc(x.domain)}" title="${T("חסום את האתר", "Block this site")}" aria-label="${T("חסום את האתר", "Block this site")}"><i class="fa-solid fa-ban"></i></button>`}</li>`;
       box.innerHTML = `<div class="pp-detail-nums"><div><b>${fmtNum(r.total)}${r.capped ? "+" : ""}</b><small>${T("בקשות ב-24 שעות", "requests in 24h")}</small></div>
           <div><b class="pp-bad-num">${fmtNum(r.blocked)}</b><small>${T("נחסמו", "blocked")} (${r.pct}%)</small></div></div>
         ${miniBars(r.hours.map((h) => [h, 0]), r.hours.map((_, i) => `${String(i).padStart(2, "0")}:00`), "pp-bars-hours")}<div class="pp-hours-axis" dir="ltr"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
         <div class="pp-detail-lists"><div><h6>${T("האתרים שהוא פונה אליהם הכי הרבה", "Sites it talks to most")}</h6><ul class="pp-dlist">${r.top.map((x) => row(x, false)).join("")}</ul></div>
         ${r.top_blocked.length ? `<div><h6>${T("מה נחסם לו", "What got blocked")}</h6><ul class="pp-dlist pp-dlist-blk">${r.top_blocked.map((x) => row(x, true)).join("")}</ul></div>` : ""}</div>`;
+      box.querySelectorAll("[data-tmp]").forEach((b) => b.addEventListener("click", async () => {
+        try { await api("temp_allow_add", { domain: b.dataset.tmp, minutes: 10 }); toast(T("פתוח ל-10 דקות, ואז נחסם שוב לבד", "Open for 10 minutes, then blocked again by itself"), "ok"); b.closest("li").classList.add("pp-dl-open"); b.remove(); }
+        catch (e) { toast(e.message, "err"); }
+      }));
       box.querySelectorAll("[data-deny]").forEach((b) => b.addEventListener("click", async () => {
         const dom = b.dataset.deny;
         if (!(await confirmBox(T("לחסום את האתר?", "Block this site?"), `${dom} ${T("ייחסם לכל המכשירים בבית.", "will be blocked for every device at home.")}`, T("חסום", "Block"), true))) return;
@@ -953,10 +957,18 @@
           h += "</ul>";
         }
         h += '<div class="pp-row-end pp-gap">';
-        if (r.verdict === "blocked" || r.verdict === "blocked_some") h +=`<button class="pp-btn pp-btn-primary" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח את האתר", "Allow site")}</button>`;
+        if (r.verdict === "blocked" || r.verdict === "blocked_some") h += `<button class="pp-btn pp-btn-primary" data-tmp="10"><i class="fa-solid fa-clock"></i> ${T("פתח ל-10 דק'", "Allow for 10 min")}</button><button class="pp-btn pp-btn-ghost" data-tmp="60"><i class="fa-solid fa-clock"></i> ${T("לשעה", "For 1 hour")}</button><button class="pp-btn pp-btn-ghost" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח לתמיד", "Allow for good")}</button>`;
         if (r.verdict === "clean" || r.verdict === "allowed") h += `<button class="pp-btn pp-btn-danger" data-do="deny"><i class="fa-solid fa-ban"></i> ${T("חסום את האתר", "Block site")}</button>`;
         h += `<button class="pp-btn pp-btn-ghost" data-do="ai"><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("שאל את ה-AI", "Ask AI")}</button></div>`;
         res.innerHTML = h;
+        res.querySelectorAll("[data-tmp]").forEach((b) => b.addEventListener("click", async () => {
+          b.disabled = true;
+          try {
+            await api("temp_allow_add", { domain: r.domain, minutes: +b.dataset.tmp });
+            toast(T(`${r.domain} פתוח ל-${b.dataset.tmp === "60" ? "שעה" : "10 דקות"}, ואז נחסם שוב לבד. אולי צריך לרענן את הדפדפן.`, `${r.domain} is open for ${b.dataset.tmp === "60" ? "an hour" : "10 minutes"}, then blocked again by itself. You may need to refresh the browser.`), "ok");
+            run(); renderTemp();
+          } catch (err) { b.disabled = false; toast(err.message, "err"); }
+        }));
         res.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", async () => {
           const k = b.dataset.do;
           if (k === "ai") { closePanel(); setTimeout(() => { openAI(); const ta = $(".pp-chat textarea"); if (ta) { ta.value = T(`למה האתר ${r.domain} חסום ומה עושים?`, `Why is ${r.domain} blocked?`); ta.focus(); } }, 280); return; }
@@ -967,6 +979,16 @@
         }));
       } catch (err) { res.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
     }
+    const tmpBox = el(`<div class="pp-temp"></div>`);
+    c.querySelector("form").after(tmpBox);
+    async function renderTemp() {
+      let t; try { t = await api("temp_allow"); } catch (e) { return; }
+      tmpBox.innerHTML = t.items.length ? `<div class="pp-temp-head"><i class="fa-solid fa-clock"></i> ${T("פתוחים זמנית", "Open for now")}</div>` + t.items.map((x) => `<div class="pp-temp-row"><span class="pp-ltr" dir="ltr">${esc(x.domain)}</span><small>${T("עוד", "")} ${Math.max(1, Math.round(x.left / 60))} ${T("דק'", "min left")}</small><button class="pp-link" data-end="${esc(x.domain)}">${T("חסום עכשיו", "Block now")}</button></div>`).join("") : "";
+      tmpBox.querySelectorAll("[data-end]").forEach((b) => b.addEventListener("click", async () => {
+        try { await api("temp_allow_end", { domain: b.dataset.end }); toast(T("נחסם שוב", "Blocked again"), "ok"); renderTemp(); } catch (e) { toast(e.message, "err"); }
+      }));
+    }
+    renderTemp();
     c.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); run(); });
     if (initial) run();
   }
@@ -1187,6 +1209,56 @@
     }));
   }
 
+  // push notifications to the phone through ntfy (free app, no account)
+  async function renderNotify(box) {
+    if (!box) return;
+    let n;
+    try { n = await api("notify"); } catch (e) { box.textContent = e.message; return; }
+    box.classList.remove("pp-muted");
+    const save = async (body, msg) => {
+      try { n = await api("notify_set", { lang: HE ? "he" : "en", ...body }); if (msg) toast(msg, "ok"); draw(); }
+      catch (e) { toast(e.message, "err"); }
+    };
+    function draw() {
+      box.innerHTML = `<div class="pp-maint">
+        <div class="pp-maint-row"><div><b>${T("שלח התראות לטלפון", "Send notifications to my phone")}</b><span class="pp-muted pp-small">${T("מכשיר חדש ברשת, נפילת אינטרנט, תיקון אוטומטי, עדכונים.", "New device, internet down, self-repairs, updates.")}</span></div>
+          <label class="pp-switch"><input type="checkbox" data-n-on ${n.enabled ? "checked" : ""}><span></span></label></div>
+        ${n.topic ? `<div class="pp-maint-row pp-notify-setup"><div style="flex:1;min-width:0"><b>${T("חיבור הטלפון (פעם אחת)", "Connect your phone (once)")}</b>
+          <ol class="pp-steps pp-small"><li>${T("התקן את האפליקציה החינמית <b>ntfy</b> מ-Google Play או App Store.", "Install the free <b>ntfy</b> app from Google Play or the App Store.")}</li>
+          <li>${T("באפליקציה: + (Subscribe) והדבק את שם הערוץ:", "In the app: + (Subscribe) and paste the topic name:")}</li></ol>
+          <div class="pp-row"><input class="pp-input" dir="ltr" readonly value="${esc(n.topic)}" data-n-topic><button class="pp-btn pp-btn-ghost pp-btn-sm" data-n-copy><i class="fa-solid fa-copy"></i> ${T("העתק", "Copy")}</button></div>
+          <p class="pp-muted pp-small pp-n-note">${T("ההודעות עוברות דרך השרת הציבורי ntfy.sh. שם הערוץ אקראי, אז רק מי שיודע אותו רואה אותן.", "Messages go through the public ntfy.sh server. The topic name is random, so only someone who knows it can read them.")}</p></div></div>` : ""}
+        <div class="pp-maint-row"><div style="flex:1"><b>${T("על מה להודיע", "What to tell you about")}</b><div class="pp-n-kinds">${n.all_kinds.map((k) => `<button type="button" class="pp-chip-btn ${n.kinds.includes(k.id) ? "on" : ""}" data-kind="${k.id}" aria-pressed="${n.kinds.includes(k.id)}">${esc(k.label)}</button>`).join("")}</div>
+          ${n.kinds.includes("daily") ? `<label class="pp-n-daily">${T("שעת הסיכום היומי", "Daily summary at")} <input type="time" class="pp-input" data-n-daily value="${esc(n.daily_at)}"></label>` : ""}</div></div>
+        <div class="pp-row-end"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-n-new><i class="fa-solid fa-rotate"></i> ${T("ערוץ חדש", "New topic")}</button>
+          <button class="pp-btn pp-btn-primary pp-btn-sm" data-n-test><i class="fa-solid fa-paper-plane"></i> ${T("שלח הודעת בדיקה", "Send a test")}</button></div></div>`;
+      box.querySelector("[data-n-on]").addEventListener("change", (e) => save({ enabled: e.target.checked }, e.target.checked ? T("התראות הופעלו", "Notifications on") : T("התראות כבויות", "Notifications off")));
+      const cp = box.querySelector("[data-n-copy]");
+      if (cp) cp.addEventListener("click", async () => {
+        const inp = box.querySelector("[data-n-topic]");
+        try { await navigator.clipboard.writeText(inp.value); } catch (e) { inp.select(); document.execCommand("copy"); }
+        toast(T("הועתק", "Copied"), "ok");
+      });
+      box.querySelectorAll("[data-kind]").forEach((b) => b.addEventListener("click", () => {
+        const kinds = n.kinds.includes(b.dataset.kind) ? n.kinds.filter((k) => k !== b.dataset.kind) : [...n.kinds, b.dataset.kind];
+        save({ kinds });
+      }));
+      const dl = box.querySelector("[data-n-daily]");
+      if (dl) dl.addEventListener("change", () => save({ daily_at: dl.value }, T("נשמר", "Saved")));
+      box.querySelector("[data-n-new]").addEventListener("click", async () => {
+        if (n.topic && !(await confirmBox(T("ליצור ערוץ חדש?", "Create a new topic?"), T("הטלפון יפסיק לקבל התראות עד שתירשם לערוץ החדש באפליקציה.", "Your phone stops getting notifications until you subscribe to the new topic in the app."), T("צור", "Create")))) return;
+        save({ new_topic: true }, T("נוצר ערוץ חדש", "New topic created"));
+      });
+      box.querySelector("[data-n-test]").addEventListener("click", async (e) => {
+        e.currentTarget.disabled = true;
+        try { if (!n.topic) await api("notify_set", { lang: HE ? "he" : "en" }); await api("notify_test", {}); toast(T("נשלחה הודעת בדיקה לטלפון", "Test sent to your phone"), "ok"); }
+        catch (err) { toast(err.message, "err"); }
+        n = await api("notify"); draw();
+      });
+    }
+    draw();
+  }
+
   // automatic daily backups (Pi-hole Teleporter + Pi-hole Plus settings and fingerprints), one-tap restore
   async function renderBackups(box) {
     if (!box) return;
@@ -1288,6 +1360,7 @@
       </section>
       <section><h5>${T("עוזר AI", "AI assistant")}</h5><div class="pp-ai-status pp-muted">${T("טוען...", "Loading...")}</div></section>
       <section><h5>${T("כניסה עם זיהוי פנים / טביעת אצבע", "Face ID / fingerprint login")}</h5><div class="pp-bio-set pp-muted">${T("טוען...", "Loading...")}</div></section>
+      <section><h5>${T("התראות לטלפון", "Phone notifications")}</h5><div class="pp-notify pp-muted">${T("טוען...", "Loading...")}</div></section>
       <section><h5>${T("אודות", "About")}</h5><p class="pp-muted pp-small">${T("Pi-hole Plus מוסיף ל-Pi-hole תרגום לעברית, עיצוב חדש, עוזר AI, ניהול מכשירים ובריאות שרת. הוא מתקין את עצמו מחדש אוטומטית אחרי עדכוני Pi-hole.", "Pi-hole Plus adds Hebrew, a new design, an AI assistant, device control and server health to Pi-hole, and re-applies itself after Pi-hole updates.")}</p></section>
     </div>`);
     openPanel("settings", T("הגדרות Pi-hole Plus", "Pi-hole Plus settings"), "fa-sliders", c);
@@ -1339,6 +1412,7 @@
     }
     showAI();
     showBio(c.querySelector(".pp-bio-set"));
+    renderNotify(c.querySelector(".pp-notify"));
   }
 
   async function showBio(box) {

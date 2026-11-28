@@ -29,7 +29,7 @@ UPDATE_LOG = "/var/log/pihole-plus-update.log"
 FTL = "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 BACKUP_DIR = "/var/backups/pihole-plus"
 APPLY = "/opt/pihole-plus/apply.sh"
 
@@ -792,6 +792,7 @@ def af_log(he, en, ok=True, kind="repair"):
         st["fixlog"] = st["fixlog"][:60]
         save_state(st)
     log("event:", en)
+    notify_event(he, en, ok, kind)
 
 
 def events(limit=30):
@@ -1472,6 +1473,205 @@ def security_score():
     score = sum(i["got"] for i in items)
     total = sum(i["pts"] for i in items)
     return {"score": round(score / total * 100), "items": items}
+
+
+# --------------------------------------------------------------------------- phone notifications (ntfy)
+NOTIFY_KINDS = {
+    "device": ("מכשיר חדש ברשת", "New device on the network", "new"),
+    "internet": ("אינטרנט", "Internet", "globe_with_meridians"),
+    "repair": ("תיקון אוטומטי", "Self-repair", "wrench"),
+    "update": ("עדכונים", "Updates", "package"),
+    "power": ("שרת", "Server", "zap"),
+    "schedule": ("זמן שינה", "Bedtime", "crescent_moon"),
+    "daily": ("סיכום יומי", "Daily summary", "bar_chart"),
+}
+NOTIFY_DEFAULT = ["device", "internet", "repair", "update", "power"]
+
+
+def notify_cfg():
+    c = read_json(CONFIG_FILE, {}).get("notify") or {}
+    return {"enabled": bool(c.get("enabled")), "server": c.get("server") or "https://ntfy.sh",
+            "topic": c.get("topic") or "", "kinds": c.get("kinds") or NOTIFY_DEFAULT,
+            "lang": c.get("lang") or "he", "daily_at": c.get("daily_at") or "21:00"}
+
+
+def notify_get():
+    c = notify_cfg()
+    c["url"] = f"{c['server'].rstrip('/')}/{c['topic']}" if c["topic"] else ""
+    c["all_kinds"] = [{"id": k, "label": L(v[0], v[1])} for k, v in NOTIFY_KINDS.items()]
+    return c
+
+
+def notify_set(body):
+    import secrets
+    full = read_json(CONFIG_FILE, {})
+    c = full.get("notify") or {}
+    if "enabled" in body:
+        c["enabled"] = bool(body["enabled"])
+    if body.get("new_topic") or not c.get("topic"):
+        c["topic"] = "pihole-plus-" + secrets.token_hex(8)  # hard to guess: anyone with the name could read it
+    if isinstance(body.get("kinds"), list):
+        c["kinds"] = [k for k in body["kinds"] if k in NOTIFY_KINDS]
+    if body.get("lang") in ("he", "en"):
+        c["lang"] = body["lang"]
+    if body.get("server"):
+        srv = str(body["server"]).strip().rstrip("/")
+        if not re.match(r"^https://[a-zA-Z0-9.-]+(:\d+)?(/[\w.-]*)*$", srv):
+            raise ApiError(L("כתובת שרת לא תקינה (צריך https://)", "Invalid server address (needs https://)"))
+        c["server"] = srv
+    if body.get("daily_at") and TIME_RE.match(str(body["daily_at"])):
+        c["daily_at"] = body["daily_at"]
+    full["notify"] = c
+    write_json(CONFIG_FILE, full, 0o644)
+    return notify_get()
+
+
+def push(title, msg, tags="", priority=3, force=False):
+    c = notify_cfg()
+    if not c["topic"] or not (c["enabled"] or force):
+        return False
+    req = urllib.request.Request(f"{c['server'].rstrip('/')}/{c['topic']}", data=msg.encode("utf-8"), method="POST",
+                                 headers={"Title": _hdr(title),
+                                          "Tags": tags, "Priority": str(priority), "User-Agent": "pihole-plus"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        return True
+    except Exception as e:
+        log("notify failed:", e)
+        return False
+
+
+def _hdr(text):
+    """HTTP headers are latin-1; ntfy accepts RFC 2047 encoded words for anything else."""
+    import base64
+    try:
+        text.encode("latin-1")
+        return text
+    except UnicodeEncodeError:
+        return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode() + "?="
+
+
+def notify_event(he, en, ok, kind):
+    c = notify_cfg()
+    if not c["enabled"] or kind not in c["kinds"]:
+        return
+    t = NOTIFY_KINDS.get(kind, ("Pi-hole Plus", "Pi-hole Plus", ""))
+    title = ("⚠️ " if not ok else "") + (t[0] if c["lang"] == "he" else t[1])
+    threading.Thread(target=push, args=(title, he if c["lang"] == "he" else en, t[2], 4 if not ok else 3), daemon=True).start()
+
+
+def notify_test(body=None):
+    c = notify_cfg()
+    if not c["topic"]:
+        notify_set({})
+    he = c["lang"] == "he"
+    ok = push("Pi-hole Plus", "זו הודעת בדיקה. אם היא הגיעה, ההתראות עובדות ✓" if he else "Test message. If you can read this, notifications work ✓",
+              "white_check_mark", 3, force=True)
+    if not ok:
+        raise ApiError(L("השליחה נכשלה. בדוק שלשרת יש אינטרנט.", "Sending failed. Check that the server has internet access."))
+    return {"ok": True}
+
+
+def daily_summary_text(lang):
+    he = lang == "he"
+    try:
+        s = ftl.call("GET", "/stats/summary")
+        tot, blk = s["queries"]["total"], s["queries"]["blocked"]
+        pct = s["queries"]["percent_blocked"]
+        top = ftl.call("GET", "/stats/top_domains?blocked=true&count=3").get("domains", [])
+    except Exception:
+        return None
+    today = datetime.now().date()
+    new_dev = [e for e in load_state().get("fixlog", []) if e.get("kind") == "device"
+               and datetime.fromtimestamp(e["t"]).date() == today]
+    lines = [f"{tot:,} בקשות היום, {blk:,} נחסמו ({pct:.1f}%)" if he else f"{tot:,} requests today, {blk:,} blocked ({pct:.1f}%)"]
+    if top:
+        lines.append(("הכי נחסם: " if he else "Most blocked: ") + ", ".join(t["domain"] for t in top))
+    if new_dev:
+        lines.append((f"{len(new_dev)} מכשירים חדשים הצטרפו" if he else f"{len(new_dev)} new devices joined"))
+    sec = security_score()
+    lines.append((f"ציון אבטחה: {sec['score']}" if he else f"Security score: {sec['score']}"))
+    return "\n".join(lines)
+
+
+def notify_loop():
+    sent_day = None
+    while True:
+        time.sleep(30)
+        try:
+            c = notify_cfg()
+            if not (c["enabled"] and "daily" in c["kinds"]):
+                continue
+            now = datetime.now()
+            if now.strftime("%H:%M") >= c["daily_at"] and sent_day != now.date():
+                txt = daily_summary_text(c["lang"])
+                if txt and push("סיכום יומי" if c["lang"] == "he" else "Daily summary", txt, "bar_chart", 2):
+                    sent_day = now.date()
+                elif not txt:
+                    sent_day = now.date()
+        except Exception as e:
+            log("notify loop:", e)
+
+
+# --------------------------------------------------------------------------- temporary allow
+def temp_allow(domain, minutes):
+    """Opens a blocked site for a while; afterwards everything goes back to exactly how it was."""
+    d = clean_domain(domain)
+    minutes = max(1, min(int(minutes or 10), 24 * 60))
+    had_deny = had_allow = False
+    try:
+        had_deny = bool(ftl.call("GET", f"/domains/deny/exact/{q(d)}").get("domains"))
+        had_allow = bool(ftl.call("GET", f"/domains/allow/exact/{q(d)}").get("domains"))
+    except Exception:
+        pass
+    with state_lock:
+        st = load_state()
+        prev = st.setdefault("temp_allow", {}).get(d)
+        if prev:  # extending: keep what was true before the first temporary allow
+            had_deny, had_allow = prev.get("had_deny", False), prev.get("had_allow", False)
+        st["temp_allow"][d] = {"until": int(time.time()) + minutes * 60, "had_deny": had_deny, "had_allow": had_allow}
+        save_state(st)
+    if not had_allow:
+        add_domain_rule(d, "allow")
+    af_log(f"{d} נפתח זמנית ל-{minutes} דק'", f"{d} allowed for {minutes} min", kind="action")
+    return {"status": "ok", "domain": d, "until": int(time.time()) + minutes * 60}
+
+
+def temp_allow_end(d):
+    with state_lock:
+        st = load_state()
+        info = st.get("temp_allow", {}).pop(d, None)
+        save_state(st)
+    if not info:
+        return
+    if not info.get("had_allow"):
+        try:
+            ftl.call("DELETE", f"/domains/allow/exact/{q(d)}")
+        except Exception:
+            pass
+    if info.get("had_deny"):
+        try:
+            add_domain_rule(d, "deny")
+        except Exception as e:
+            log("restore deny failed:", d, e)
+    log("temporary allow ended:", d)
+
+
+def temp_allow_list():
+    now = time.time()
+    return {"items": [{"domain": d, "until": i["until"], "left": int(i["until"] - now)}
+                      for d, i in load_state().get("temp_allow", {}).items()]}
+
+
+def temp_allow_loop():
+    while True:
+        time.sleep(20)
+        try:
+            for d, i in list(load_state().get("temp_allow", {}).items()):
+                if i["until"] <= time.time():
+                    temp_allow_end(d)
+        except Exception as e:
+            log("temp allow loop:", e)
 
 
 # --------------------------------------------------------------------------- DNS hand-out check
@@ -2599,6 +2799,8 @@ READ_ONLY = {
     "autofix": lambda b: autofix_state(),
     "backups": lambda b: backups(),
     "weekly": lambda b: weekly(),
+    "notify": lambda b: notify_get(),
+    "temp_allow": lambda b: temp_allow_list(),
     "device_detail": lambda b: device_detail(b.get("ip")),
 }
 MUTATING = {
@@ -2623,6 +2825,10 @@ MUTATING = {
     "backup_now": lambda b: backup_now("manual"),
     "backup_restore": backup_restore,
     "backup_set": backup_set,
+    "notify_set": notify_set,
+    "notify_test": notify_test,
+    "temp_allow_add": lambda b: temp_allow(b.get("domain"), b.get("minutes")),
+    "temp_allow_end": lambda b: (temp_allow_end(clean_domain(b.get("domain"))), temp_allow_list())[1],
 }
 
 
@@ -2704,6 +2910,8 @@ def main():
     threading.Thread(target=https_renew_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=dns_handout_loop, daemon=True).start()
+    threading.Thread(target=notify_loop, daemon=True).start()
+    threading.Thread(target=temp_allow_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

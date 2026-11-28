@@ -91,6 +91,14 @@ def plus_api(ep, body):
                     {"id": "memory", "level": "warn", "ok": False, "fixable": False, "label": "ה-Swap כמעט מלא (92%): השרת עלול להיות איטי" if he else "Swap is almost full (92%): the server may be slow"}],
                     "log": [{"t": now - 3 * 86400, "ok": True, "msg": "Plex הופעל מחדש אחרי שנעצר" if he else "Restarted Plex after it stopped"},
                             {"t": now - 6 * 86400, "ok": True, "msg": "רשימות החסימה היו בנות 11 ימים ועודכנו" if he else "Blocklists were 11 days old and were updated"}]}}
+    if ep == "notify":
+        kinds = [("device", "מכשיר חדש ברשת", "New device on the network"), ("internet", "אינטרנט", "Internet"), ("repair", "תיקון אוטומטי", "Self-repair"),
+                 ("update", "עדכונים", "Updates"), ("power", "שרת", "Server"), ("schedule", "זמן שינה", "Bedtime"), ("daily", "סיכום יומי", "Daily summary")]
+        return {"enabled": True, "server": "https://ntfy.sh", "topic": "pihole-plus-3f9c1a7be2d04c55", "url": "https://ntfy.sh/pihole-plus-3f9c1a7be2d04c55",
+                "kinds": ["device", "internet", "repair", "update", "daily"], "lang": LANG["v"], "daily_at": "21:00",
+                "all_kinds": [{"id": k, "label": h if he else e} for k, h, e in kinds]}
+    if ep == "temp_allow":
+        return {"items": [{"domain": "googleads.g.doubleclick.net", "until": now + 420, "left": 420}]}
     if ep == "weekly":
         import datetime as _dt
         tot = [24100, 26800, 31200, 29400, 35100, 41800, 30984]

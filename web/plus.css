@@ -704,3 +704,29 @@ html.pp-he .pp-dlist li .pp-ltr, html.pp-he .pp-rank li .pp-ltr { text-align: ri
 .pp-bars-hours { direction: ltr; margin-bottom: 0; }
 .pp-bars-hours small { display: none; }
 .pp-hours-axis { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--pp-muted); margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+
+/* temporary allow */
+.pp-temp:empty { display: none; }
+.pp-temp { background: rgba(34, 211, 238, .07); border: 1px solid rgba(34, 211, 238, .28); border-radius: 14px; padding: 10px 12px; margin: 0 0 14px; display: flex; flex-direction: column; gap: 6px; }
+.pp-temp-head { font-weight: 700; font-size: 13px; color: var(--pp-accent-2); }
+.pp-temp-head i { margin-inline-end: 4px; }
+.pp-temp-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.pp-temp-row .pp-ltr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+html.pp-he .pp-temp-row .pp-ltr { text-align: right; }
+.pp-temp-row small { color: var(--pp-muted); white-space: nowrap; }
+.pp-dlist .pp-tmp-btn { opacity: .7; }
+.pp-dlist li:hover .pp-tmp-btn { color: var(--pp-accent-2); }
+.pp-dl-open .pp-ltr { color: var(--pp-accent-2) !important; }
+.pp-dl-open .pp-ltr::after { content: " ⏱"; }
+
+/* phone notifications */
+.pp-n-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pp-n-kinds .pp-chip-btn { height: 30px; font-size: 12.5px; }
+.pp-chip-btn.on { background: rgba(124, 108, 255, .2); border-color: rgba(124, 108, 255, .55); color: var(--pp-text); }
+.pp-chip-btn.on::before { content: "✓"; font-size: 11px; color: var(--pp-accent-2); }
+.pp-notify-setup .pp-steps { margin: 6px 0 8px; }
+.pp-notify-setup .pp-input { font-size: 13px; height: 34px; }
+.pp-n-note { margin: 8px 0 0; }
+.pp-n-daily { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-weight: 600; color: var(--pp-text-2); }
+.pp-n-daily .pp-input { width: 110px; height: 34px; direction: ltr; text-align: center; }
+.pp-maint-row .pp-steps b { display: inline; }
