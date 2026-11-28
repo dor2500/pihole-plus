@@ -240,7 +240,7 @@ class Handler(SimpleHTTPRequestHandler):
             if "blocked=true" in u.query and key + "@blocked" in self.cap["api"]:
                 key += "@blocked"
             return self.send_json(self.cap["api"].get(key, {"took": 0.001}))
-        if p.startswith("/admin/plus/") and not p.startswith("/admin/plus/fonts/"):
+        if p.startswith("/admin/plus/") and os.path.isfile(os.path.join(WEB, p[len("/admin/plus/"):])):
             local = os.path.join(WEB, p[len("/admin/plus/"):])
         else:
             local = os.path.join(self.data_dir, "admin", p[len("/admin/"):]) if p.startswith("/admin/") else None
