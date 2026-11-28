@@ -197,21 +197,56 @@
     if (j.error) throw new Error(j.error);
     return j;
   }
+  async function clientDiag(page) {
+    let uvpa = null;
+    try { uvpa = window.PublicKeyCredential ? await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() : false; } catch (e) { uvpa = "err"; }
+    return { page, host: location.hostname, secure: window.isSecureContext, pk: !!window.PublicKeyCredential, uvpa, ua: navigator.userAgent };
+  }
+  // The fingerprint button sits right on the login screen, above the password
   async function initBioLogin() {
     const form = $("#loginform");
     if (!form) return;
+    const diag = await clientDiag("login");
     let opts;
-    try { opts = await waHook("begin", { rp: location.hostname, origin: location.origin }); } catch (e) { return; }
-    if (opts && opts.https_url && opts.has_keys) {
-      // plain address (e.g. http://192.168.1.10): biometric login lives on the secure name, which Pi-hole points to this server
-      const go = el(`<a class="pp-bio-btn pp-no-tr" href="${esc(opts.https_url)}"><i class="fa-solid fa-fingerprint"></i> ${T("כניסה עם זיהוי פנים / טביעת אצבע", "Sign in with Face ID / fingerprint")}</a>`);
-      form.appendChild(go);
+    try { opts = await waHook("begin", { rp: location.hostname, origin: location.origin, diag }); } catch (e) { return; }
+    const qs = new URLSearchParams(location.search);
+    const place = (node) => {
+      const wrap = el(`<div class="pp-bio-login pp-no-tr"></div>`);
+      wrap.appendChild(node);
+      wrap.appendChild(el(`<div class="pp-or"><span>${T("או עם סיסמה", "or with password")}</span></div>`));
+      form.insertBefore(wrap, form.firstChild);
+      return wrap;
+    };
+    const fpBtn = (label, sub) => el(`<button type="button" class="pp-bio-btn"><i class="fa-solid fa-fingerprint"></i><span>${label}${sub ? `<small>${sub}</small>` : ""}</span></button>`);
+    // 1. plain address (e.g. http://192.168.1.10): biometrics live on the secure name, which Pi-hole points to this server
+    if (opts && opts.https_url) {
+      const b = fpBtn(opts.has_keys ? T("כניסה עם טביעת אצבע / זיהוי פנים", "Sign in with fingerprint / Face ID")
+                                    : T("הגדר כניסה עם טביעת אצבע", "Set up fingerprint login"),
+                      opts.has_keys ? "" : T("פעם ראשונה: עובר לכתובת המאובטחת", "First time: moves to the secure address"));
+      b.addEventListener("click", () => { location.href = opts.https_url + (opts.has_keys ? "?pp_bio=1" : "?pp_setup=1"); });
+      place(b);
       return;
     }
-    if (!opts || opts.none || !waSupported()) return;
-    const btn = el(`<button type="button" class="pp-bio-btn pp-no-tr"><i class="fa-solid fa-fingerprint"></i> ${T("כניסה עם זיהוי פנים / טביעת אצבע", "Sign in with Face ID / fingerprint")}</button>`);
-    form.appendChild(btn);
-    btn.addEventListener("click", async () => {
+    // 2. secure address but this browser can't do passkeys (e.g. an in-app browser)
+    if (!waSupported()) {
+      if (window.isSecureContext && !/^[\d.]+$/.test(location.hostname)) {
+        form.insertBefore(el(`<p class="pp-bio-note pp-no-tr"><i class="fa-solid fa-circle-info"></i> ${T("הדפדפן הזה לא תומך בכניסה עם טביעת אצבע. פתח את הכתובת ב-Chrome.", "This browser can't do fingerprint login. Open this address in Chrome.")}</p>`), form.firstChild);
+      }
+      return;
+    }
+    // 3. secure address, no fingerprint registered yet: log in once with the password, we ask right after
+    if (!opts || !opts.publicKey) {
+      const b = fpBtn(T("הגדר כניסה עם טביעת אצבע", "Set up fingerprint login"), T("היכנס פעם אחת עם הסיסמה, ומיד נבקש את טביעת האצבע", "Log in once with the password; we'll ask for your fingerprint right after"));
+      const show = () => { try { sessionStorage.setItem("pp_bio_setup", "1"); } catch (e) { /* ignore */ } const pw = form.querySelector("input[type=password]"); if (pw) pw.focus(); b.classList.add("pp-armed"); };
+      b.addEventListener("click", show);
+      place(b);
+      if (qs.get("pp_setup")) show();
+      return;
+    }
+    // 4. secure address with a registered fingerprint: offer it right away
+    const btn = fpBtn(T("כניסה עם טביעת אצבע / זיהוי פנים", "Sign in with fingerprint / Face ID"));
+    place(btn);
+    const go = async () => {
       btn.disabled = true;
       try {
         const o = await waHook("begin", { rp: location.hostname, origin: location.origin });
@@ -223,9 +258,14 @@
         location.href = WEBHOME;
       } catch (e) {
         btn.disabled = false;
-        if (e.name !== "NotAllowedError") toast(e.message, "err");
+        if (e.name === "NotAllowedError") { try { sessionStorage.setItem("pp_bio_cancelled", "1"); } catch (x) { /* ignore */ } }
+        else toast(e.message, "err");
       }
-    });
+    };
+    btn.addEventListener("click", go);
+    let cancelled = false;
+    try { cancelled = !!sessionStorage.getItem("pp_bio_cancelled"); } catch (e) { /* ignore */ }
+    if (!cancelled || qs.get("pp_bio")) setTimeout(go, 350); // pop the fingerprint prompt as soon as the login screen opens
   }
   if (!loggedIn) { initBioLogin(); return; } // login / error pages: translation + theme (+ biometric button)
 
@@ -487,6 +527,64 @@
     hero.querySelector(".pp-insight-refresh").addEventListener("click", () => loadInsight(true));
     loadInsight(false);
     injectCards(content);
+    offerBiometric(hero);
+  }
+
+  // ---- register this device for Face ID / fingerprint login (shared by the dashboard card and settings)
+  async function waRegister(name) {
+    try {
+      const o = (await api("wa_reg_begin", { rp: location.hostname, origin: location.origin })).publicKey;
+      const cred = await navigator.credentials.create({ publicKey: { ...o, challenge: u2b(o.challenge), user: { ...o.user, id: u2b(o.user.id) },
+        excludeCredentials: (o.excludeCredentials || []).map((x) => ({ ...x, id: u2b(x.id) })) } });
+      await api("wa_reg_finish", { name: name || defaultDeviceName(), clientDataJSON: b2u(cred.response.clientDataJSON), attestationObject: b2u(cred.response.attestationObject) });
+      try { localStorage.setItem("pp_bio_done_" + location.hostname, "1"); } catch (e) { /* ignore */ }
+      toast(T("נוסף ✓ מעכשיו אפשר להיכנס עם זיהוי פנים / טביעת אצבע", "Added ✓ You can now log in with Face ID / fingerprint"), "ok");
+      return true;
+    } catch (err) {
+      if (err.name === "NotAllowedError") toast(T("בוטל או שהזמן עבר. נסה שוב.", "Cancelled or timed out. Try again."), "err");
+      else if (err.name === "InvalidStateError") toast(T("המכשיר הזה כבר רשום ✓", "This device is already registered ✓"), "ok");
+      else toast(T("שגיאה: ", "Error: ") + (err.message || err.name || String(err)), "err");
+      return false;
+    }
+  }
+  // On the secure address, a device without a passkey gets a one-tap card on the dashboard
+  async function offerBiometric(hero) {
+    let wanted = false;
+    try { wanted = !!sessionStorage.getItem("pp_bio_setup"); sessionStorage.removeItem("pp_bio_setup"); } catch (e) { /* ignore */ }
+    api("client_diag", await clientDiag("dashboard")).catch(() => {});
+    try { if (!wanted && localStorage.getItem("pp_bio_skip_" + location.hostname)) return; } catch (e) { /* ignore */ }
+    let st;
+    try { st = await api("wa_status", { rp: location.hostname }); } catch (e) { return; }
+    if (!waSupported() && window.isSecureContext && st.https && st.https.configured === location.hostname) {
+      const card = el(`<div class="pp-bio-offer pp-no-tr"><i class="fa-solid fa-circle-info"></i><div><b>${T("הדפדפן הזה לא תומך בטביעת אצבע", "This browser can't do fingerprint login")}</b>
+        <span class="pp-muted pp-small">${T("פתח את הכתובת הזו ב-Chrome (לא מתוך וואטסאפ / ג'ימייל) ונסה שוב.", "Open this address in Chrome (not inside WhatsApp / Gmail) and try again.")}</span></div></div>`);
+      hero.parentNode.insertBefore(card, hero);
+      return;
+    }
+    if (!waSupported()) {
+      // plain address (e.g. http://192.168.1.10): send the user to the secure name, where the phone allows biometrics
+      const sec = st.https && st.https.configured;
+      if (!sec || sec === location.hostname || !st.available) return;
+      const card = el(`<div class="pp-bio-offer pp-no-tr"><i class="fa-solid fa-fingerprint"></i>
+        <div><b>${T("רוצה להיכנס עם טביעת אצבע / זיהוי פנים?", "Want to log in with fingerprint / Face ID?")}</b>
+        <span class="pp-muted pp-small">${T("זה עובד רק בכתובת המאובטחת. לחץ \"המשך\", היכנס פעם אחת עם הסיסמה, ושם לחץ \"הוסף\".", "It only works on the secure address. Tap \"Continue\", log in once with your password, then tap \"Add\" there.")}</span></div>
+        <div class="pp-row"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-skip>${T("לא עכשיו", "Not now")}</button><a class="pp-btn pp-btn-primary pp-btn-sm" href="https://${esc(sec)}/admin/">${T("המשך", "Continue")}</a></div></div>`);
+      hero.parentNode.insertBefore(card, hero);
+      card.querySelector("[data-skip]").addEventListener("click", () => { try { localStorage.setItem("pp_bio_skip_" + location.hostname, "1"); } catch (e) { /* ignore */ } card.remove(); });
+      return;
+    }
+    if (!st.available || st.keys.some((k) => k.rp === location.hostname && k.name === defaultDeviceName())) return;
+    if (st.keys.length && localStorage.getItem("pp_bio_done_" + location.hostname)) return;
+    const card = el(`<div class="pp-bio-offer pp-no-tr"><i class="fa-solid fa-fingerprint"></i>
+      <div><b>${T("להיכנס בפעם הבאה עם טביעת אצבע / זיהוי פנים?", "Log in next time with fingerprint / Face ID?")}</b>
+      <span class="pp-muted pp-small">${T("לחיצה אחת, והמכשיר הזה יתחבר בלי סיסמה.", "One tap, and this device logs in without a password.")}</span></div>
+      <div class="pp-row"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-skip>${T("לא עכשיו", "Not now")}</button><button class="pp-btn pp-btn-primary pp-btn-sm" data-go>${T("הוסף", "Add")}</button></div></div>`);
+    hero.parentNode.insertBefore(card, hero);
+    card.querySelector("[data-skip]").addEventListener("click", () => { try { localStorage.setItem("pp_bio_skip_" + location.hostname, "1"); } catch (e) { /* ignore */ } card.remove(); });
+    card.querySelector("[data-go]").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      if (await waRegister(defaultDeviceName())) card.remove(); else e.target.disabled = false;
+    });
   }
 
   // ------------------------------------------------------------------ dashboard cards: internet, security, live
@@ -1137,14 +1235,8 @@
         <div class="pp-row"><input class="pp-input" data-n maxlength="40" value="${esc(defaultDeviceName())}" aria-label="${T("שם המכשיר", "Device name")}"><button class="pp-btn pp-btn-primary" data-add><i class="fa-solid fa-fingerprint"></i> ${T("הוסף את המכשיר הזה", "Add this device")}</button></div>`;
       box.querySelector("[data-add]").addEventListener("click", async (e) => {
         e.target.disabled = true;
-        try {
-          const o = (await api("wa_reg_begin", { rp: location.hostname, origin: location.origin })).publicKey;
-          const cred = await navigator.credentials.create({ publicKey: { ...o, challenge: u2b(o.challenge), user: { ...o.user, id: u2b(o.user.id) },
-            excludeCredentials: (o.excludeCredentials || []).map((x) => ({ ...x, id: u2b(x.id) })) } });
-          await api("wa_reg_finish", { name: box.querySelector("[data-n]").value, clientDataJSON: b2u(cred.response.clientDataJSON), attestationObject: b2u(cred.response.attestationObject) });
-          toast(T("נוסף ✓ מעכשיו אפשר להיכנס עם זיהוי פנים / טביעת אצבע", "Added ✓ You can now log in with Face ID / fingerprint"), "ok");
-          showBio(box);
-        } catch (err) { e.target.disabled = false; if (err.name !== "NotAllowedError") toast(err.message || String(err), "err"); }
+        if (await waRegister(box.querySelector("[data-n]").value)) showBio(box);
+        else e.target.disabled = false;
       });
     } else {
       const h = st.https || {};

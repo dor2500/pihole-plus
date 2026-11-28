@@ -1501,8 +1501,18 @@ def wa_delete(body):
     return wa_status({})
 
 
+def client_diag(body):
+    """The browser reports what it supports, so biometric problems can be diagnosed from the server log."""
+    log("client:", "page=" + str(body.get("page", ""))[:20], "host=" + str(body.get("host", ""))[:80],
+        "secure=" + str(body.get("secure")), "passkeys=" + str(body.get("pk")), "uvpa=" + str(body.get("uvpa")),
+        "ua=" + str(body.get("ua", ""))[:160])
+    return {"ok": True}
+
+
 def wa_login_begin(body):
     rp, origin = (body.get("rp") or "").lower(), body.get("origin") or ""
+    if body.get("diag"):
+        client_diag(dict(body["diag"], page="login"))
     keys = [k for k in _passkeys()["keys"] if k["rp"] == rp]
     secure = read_json(CONFIG_FILE, {}).get("https_domain", "")
     if secure and rp != secure:
@@ -2207,6 +2217,7 @@ MUTATING = {
     "wa_reg_finish": wa_reg_finish,
     "wa_delete": wa_delete,
     "https_setup": https_setup,
+    "client_diag": client_diag,
 }
 
 
@@ -2257,9 +2268,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "unknown endpoint"})
             if method != "POST":
                 return self._send(405, {"error": "POST required"})
+        if ep.startswith("wa_") or ep.startswith("https_"):
+            log("request", ep, "rp=" + str(body.get("rp", "")), "origin=" + str(body.get("origin", "")))
         try:
             self._send(200, fn(body))
         except ApiError as e:
+            if ep.startswith("wa_") or ep.startswith("https_"):
+                log("request", ep, "failed:", e)
             if str(e) == "NEED_KEY":
                 self._send(200, {"need_key": True, "error": L("צריך להגדיר ספק AI בהגדרות Pi-hole Plus", "Set up an AI provider in Pi-hole Plus settings")})
             else:
