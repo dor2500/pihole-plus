@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Removes Pi-hole Plus and restores the stock Pi-hole web interface.
+#   sudo /opt/pihole-plus/uninstall.sh [--purge]    (--purge also deletes settings and AI keys)
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
+PURGE=0; [ "${1:-}" = "--purge" ] && PURGE=1
+
+# reconnect devices that were cut off, while the backend still runs
+if [ -s /etc/pihole-plus/state.json ] && systemctl is-active --quiet pihole-plus; then
+  TOKEN=$(cat /etc/pihole-plus/token)
+  for ip in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("blocked",{})))'); do
+    echo "reconnecting $ip"
+    curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "Content-Type: application/json" \
+      -d "{\"action\":\"unblock_device\",\"ip\":\"$ip\"}" http://127.0.0.1:8095/action >/dev/null || true
+  done
+fi
+
+systemctl disable --now pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer 2>/dev/null || true
+rm -f /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
+      /etc/systemd/system/pihole-plus-apply.path /etc/systemd/system/pihole-plus-apply.timer
+systemctl daemon-reload
+
+HDR=/var/www/html/admin/scripts/lua/header.lp
+[ -f "$HDR" ] && sed -i '/<!-- PIHOLE-PLUS START -->/,/<!-- PIHOLE-PLUS END -->/d' "$HDR"
+rm -rf /var/www/html/admin/plus /var/lib/pihole-plus /opt/pihole-plus
+if [ "$PURGE" = 1 ]; then rm -rf /etc/pihole-plus; else echo "settings kept in /etc/pihole-plus (use --purge to delete)"; fi
+echo "Pi-hole Plus removed. The Pi-hole group 'pihole-plus-no-internet' is left in place (it is empty); delete it under Groups if you like."

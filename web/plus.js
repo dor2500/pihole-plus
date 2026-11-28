@@ -1,0 +1,710 @@
+/* Pi-hole Plus for Pi-hole: Hebrew translation, modern UI and new tools (AI assistant, devices, health). */
+(function () {
+  "use strict";
+
+  // ------------------------------------------------------------------ basics
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+  };
+  const lang = store.get("pp_lang", "he");
+  const HE = lang === "he";
+  const T = (he, en) => (HE ? he : en);
+  const body = document.body;
+  const WEBHOME = (body && body.dataset.webhome) || "/admin/";
+  const loggedIn = body && body.classList.contains("logged-in");
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+  const csrf = () => { const m = document.querySelector('meta[name="csrf-token"]'); return m ? m.content : ""; };
+
+  async function api(ep, data) {
+    let url = WEBHOME + "plus/api?ep=" + ep;
+    if (data !== undefined) url += "&m=p&d=" + encodeURIComponent(JSON.stringify(data));
+    url += "&_=" + Date.now();
+    let r;
+    try { r = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() } }); }
+    catch (e) { throw new Error(T("אין חיבור לשרת", "No connection to the server")); }
+    if (r.redirected && /login/.test(r.url)) throw new Error(T("צריך להתחבר מחדש", "Please log in again"));
+    const txt = await r.text();
+    let j;
+    try { j = JSON.parse(txt); } catch (e) { throw new Error(T("תשובה לא תקינה מהשרת", "Invalid server reply")); }
+    if (j && j.error && !j.need_key) throw new Error(j.error === "service unavailable" ? T("שירות Pi-hole Plus לא זמין", "Pi-hole Plus service unavailable") : j.error);
+    return j;
+  }
+
+  const fmtBytes = (b) => { if (!b && b !== 0) return "-"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return b.toFixed(i > 1 ? 1 : 0) + " " + u[i]; };
+  const fmtNum = (n) => (n == null ? "-" : Number(n).toLocaleString(HE ? "he-IL" : "en-US"));
+  function ago(ts) {
+    if (!ts) return T("אף פעם", "never");
+    const s = Math.max(0, Date.now() / 1000 - ts);
+    if (s < 90) return T("עכשיו", "just now");
+    if (s < 3600) return T(`לפני ${Math.round(s / 60)} דק'`, `${Math.round(s / 60)} min ago`);
+    if (s < 86400) return T(`לפני ${Math.round(s / 3600)} שע'`, `${Math.round(s / 3600)} h ago`);
+    return T(`לפני ${Math.round(s / 86400)} ימים`, `${Math.round(s / 86400)} days ago`);
+  }
+  function dur(sec) {
+    const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+    return d ? T(`${d} ימים, ${h} שע'`, `${d}d ${h}h`) : T(`${h} שע', ${m} דק'`, `${h}h ${m}m`);
+  }
+  function md(text) {
+    let h = esc(text);
+    h = h.replace(/```([\s\S]*?)```/g, (m, c) => "<pre>" + c.trim() + "</pre>");
+    h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    h = h.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+    const lines = h.split("\n");
+    let out = "", inList = false;
+    for (const ln of lines) {
+      const m = ln.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+      if (m) { if (!inList) { out += "<ul>"; inList = true; } out += "<li>" + m[1] + "</li>"; continue; }
+      if (inList) { out += "</ul>"; inList = false; }
+      out += ln.trim() ? "<p>" + ln + "</p>" : "";
+    }
+    if (inList) out += "</ul>";
+    return out;
+  }
+
+  // ------------------------------------------------------------------ toasts & confirm
+  function toast(msg, kind) {
+    let box = $("#pp-toasts");
+    if (!box) { box = el('<div id="pp-toasts" aria-live="polite"></div>'); document.body.appendChild(box); }
+    const t = el(`<div class="pp-toast pp-toast-${kind || "info"}"></div>`);
+    t.textContent = msg;
+    box.appendChild(t);
+    setTimeout(() => t.classList.add("pp-out"), 3800);
+    setTimeout(() => t.remove(), 4300);
+  }
+  function confirmBox(title, text, okLabel, danger) {
+    return new Promise((resolve) => {
+      const o = el(`<div class="pp-overlay pp-confirm-overlay"><div class="pp-confirm" role="alertdialog" aria-modal="true">
+        <h4>${esc(title)}</h4><p>${esc(text)}</p>
+        <div class="pp-row-end"><button class="pp-btn pp-btn-ghost" data-v="0">${T("ביטול", "Cancel")}</button>
+        <button class="pp-btn ${danger ? "pp-btn-danger" : "pp-btn-primary"}" data-v="1">${esc(okLabel || T("אישור", "OK"))}</button></div></div></div>`);
+      const done = (v) => { o.remove(); document.removeEventListener("keydown", onKey, true); resolve(v); };
+      const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+      o.addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b) done(b.dataset.v === "1"); else if (e.target === o) done(false); });
+      document.addEventListener("keydown", onKey, true);
+      document.body.appendChild(o);
+      o.querySelector('[data-v="1"]').focus();
+    });
+  }
+
+  // ------------------------------------------------------------------ panel (side sheet)
+  let panelEl = null, lastFocus = null;
+  function closePanel() {
+    if (!panelEl) return;
+    const p = panelEl; panelEl = null;
+    p.classList.remove("pp-open");
+    setTimeout(() => p.remove(), 250);
+    if (p._onClose) p._onClose();
+    if (lastFocus) lastFocus.focus();
+  }
+  function openPanel(id, title, icon, contentEl, opts) {
+    if (panelEl) { panelEl.remove(); if (panelEl._onClose) panelEl._onClose(); panelEl = null; }
+    lastFocus = document.activeElement;
+    const p = el(`<div class="pp-overlay pp-sheet-overlay"><aside class="pp-sheet ${opts && opts.wide ? "pp-wide" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <header class="pp-sheet-head"><span class="pp-sheet-icon"><i class="fa-solid ${icon}"></i></span><h3>${esc(title)}</h3>
+      <button class="pp-icon-btn pp-close" aria-label="${T("סגור", "Close")}"><i class="fa-solid fa-xmark"></i></button></header>
+      <div class="pp-sheet-body"></div></aside></div>`);
+    p.querySelector(".pp-sheet-body").appendChild(contentEl);
+    p.addEventListener("mousedown", (e) => { if (e.target === p) closePanel(); });
+    p.querySelector(".pp-close").addEventListener("click", closePanel);
+    document.body.appendChild(p);
+    panelEl = p;
+    p.dataset.panel = id;
+    requestAnimationFrame(() => p.classList.add("pp-open"));
+    const f = p.querySelector("input,textarea,button:not(.pp-close)");
+    if (f) setTimeout(() => f.focus(), 120);
+    return p;
+  }
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelEl && !$(".pp-confirm-overlay")) closePanel(); });
+
+  // ------------------------------------------------------------------ translation
+  const DICT = window.PP_HE || {};
+  const PATTERNS = window.PP_HE_PATTERNS || [];
+  const SKIP = new Set(["SCRIPT", "STYLE", "CODE", "PRE", "TEXTAREA", "KBD", "SAMP", "NOSCRIPT"]);
+  const ATTRS = ["placeholder", "title", "data-original-title", "aria-label"];
+  function trString(v) {
+    const t = v.trim();
+    if (!t || !/[A-Za-z]/.test(t)) return null;
+    const n = t.replace(/\s+/g, " ");
+    let h = DICT[n];
+    if (h === undefined && n.endsWith(":") && DICT[n.slice(0, -1)] !== undefined) h = DICT[n.slice(0, -1)] + ":";
+    if (h === undefined) {
+      for (const [re, rep] of PATTERNS) { if (re.test(n)) { h = n.replace(re, rep); break; } }
+    }
+    if (h === undefined || h === n) return null;
+    const lead = v.match(/^\s*/)[0], trail = v.match(/\s*$/)[0];
+    return lead + h + trail;
+  }
+  function trAttrs(e) {
+    for (const a of ATTRS) {
+      const v = e.getAttribute && e.getAttribute(a);
+      if (v) { const h = trString(v); if (h) e.setAttribute(a, h); }
+    }
+    if (e.tagName === "INPUT" && (e.type === "button" || e.type === "submit") && e.value) { const h = trString(e.value); if (h) e.value = h; }
+  }
+  function skipEl(e) { return SKIP.has(e.tagName) || (e.classList && (e.classList.contains("pp-no-tr") || e.classList.contains("pp-sheet"))) || e.isContentEditable; }
+  function translate(root) {
+    if (!root) return;
+    if (root.nodeType === 3) {
+      if (root.parentElement && root.parentElement.closest(".pp-no-tr,.pp-sheet,script,style,code,pre,textarea")) return;
+      const h = trString(root.nodeValue); if (h) root.nodeValue = h; return;
+    }
+    if (root.nodeType !== 1 || skipEl(root) || (root.closest && root.closest(".pp-no-tr,.pp-sheet"))) return;
+    trAttrs(root);
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (n.nodeType === 1) { if (skipEl(n)) return NodeFilter.FILTER_REJECT; trAttrs(n); return NodeFilter.FILTER_SKIP; }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const list = [];
+    let n;
+    while ((n = tw.nextNode())) list.push(n);
+    for (const t of list) { const h = trString(t.nodeValue); if (h) t.nodeValue = h; }
+  }
+  if (HE) {
+    const pending = new Set();
+    let timer = 0;
+    const flush = () => { timer = 0; const items = [...pending]; pending.clear(); for (const n of items) if (n.isConnected) translate(n); };
+    const mo = new MutationObserver((muts) => {
+      for (const m of muts) {
+        if (m.type === "childList") m.addedNodes.forEach((x) => pending.add(x));
+        else pending.add(m.target);
+      }
+      if (!timer) timer = setTimeout(flush, 40);
+    });
+    translate(document.body);
+    if (document.title) document.title = document.title.replace("Pi-hole", "Pi-hole Plus");
+    mo.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+  }
+
+  if (!loggedIn) return; // login / error pages: translation + theme only
+
+  // ------------------------------------------------------------------ navigation additions
+  const TOOLS = [
+    { id: "ai", icon: "fa-wand-magic-sparkles", he: "עוזר AI", en: "AI assistant", open: openAI },
+    { id: "check", icon: "fa-magnifying-glass-chart", he: "למה האתר חסום?", en: "Why is it blocked?", open: () => openCheck() },
+    { id: "devices", icon: "fa-mobile-screen-button", he: "מכשירים בבית", en: "Home devices", open: openDevices },
+    { id: "health", icon: "fa-heart-pulse", he: "בריאות השרת", en: "Server health", open: openHealth },
+    { id: "settings", icon: "fa-sliders", he: "הגדרות Pi-hole Plus", en: "Pi-hole Plus settings", open: openSettings },
+  ];
+  function injectSidebar() {
+    const menu = $(".sidebar-menu");
+    if (!menu || $("#pp-menu")) return;
+    const items = [el(`<li class="header text-uppercase pp-menu-header pp-no-tr" id="pp-menu">${T("Pi-hole Plus", "Pi-hole Plus")} <span class="pp-chip">AI</span></li>`)];
+    for (const t of TOOLS) {
+      const li = el(`<li class="pp-menu-item pp-no-tr"><a href="#" data-pp="${t.id}"><i class="fa-solid fa-fw menu-icon ${t.icon}"></i> <span>${T(t.he, t.en)}</span></a></li>`);
+      li.querySelector("a").addEventListener("click", (e) => { e.preventDefault(); t.open(); if (window.innerWidth < 768) body.classList.remove("sidebar-open"); });
+      items.push(li);
+    }
+    const first = menu.children[1] || null; // after the "Main" header + dashboard
+    const dash = [...menu.children].find((li) => li.classList.contains("menu-main"));
+    const anchor = dash ? dash.nextElementSibling : first;
+    for (const it of items) menu.insertBefore(it, anchor);
+  }
+  function injectNavbar() {
+    const nav = $(".navbar-custom-menu > .nav");
+    if (!nav || $("#pp-nav")) return;
+    const li = el(`<li id="pp-nav" class="pp-no-tr"><div class="pp-nav-actions">
+      <button class="pp-icon-btn" data-act="ai" title="${T("עוזר AI", "AI assistant")}"><i class="fa-solid fa-wand-magic-sparkles"></i></button>
+      <button class="pp-icon-btn" data-act="theme" title="${T("מצב בהיר / כהה", "Light / dark")}"><i class="fa-solid ${store.get("pp_theme", "dark") === "dark" ? "fa-sun" : "fa-moon"}"></i></button>
+      <button class="pp-icon-btn pp-lang-btn" data-act="lang" title="${T("English", "עברית")}">${T("EN", "עב")}</button>
+    </div></li>`);
+    li.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]");
+      if (!b) return;
+      if (b.dataset.act === "ai") openAI();
+      if (b.dataset.act === "theme") toggleTheme();
+      if (b.dataset.act === "lang") { store.set("pp_lang", HE ? "en" : "he"); location.reload(); }
+    });
+    nav.insertBefore(li, nav.firstChild);
+  }
+  function toggleTheme() {
+    const cur = store.get("pp_theme", "dark"), next = cur === "dark" ? "light" : "dark";
+    store.set("pp_theme", next);
+    document.documentElement.classList.remove("pp-theme-" + cur);
+    document.documentElement.classList.add("pp-theme-" + next);
+    const i = $('#pp-nav [data-act="theme"] i');
+    if (i) i.className = "fa-solid " + (next === "dark" ? "fa-sun" : "fa-moon");
+  }
+  function injectFab() {
+    if ($("#pp-fab")) return;
+    const b = el(`<button id="pp-fab" class="pp-no-tr" aria-label="${T("פתח עוזר AI", "Open AI assistant")}"><i class="fa-solid fa-wand-magic-sparkles"></i><span>${T("שאל את ה-AI", "Ask AI")}</span></button>`);
+    b.addEventListener("click", openAI);
+    document.body.appendChild(b);
+  }
+
+  // ------------------------------------------------------------------ dashboard hero
+  function injectHero() {
+    if (!body.classList.contains("page-index") && !/\/admin\/?(index)?$/.test(location.pathname)) return;
+    const content = $(".content-wrapper > .content, section.content");
+    if (!content || $("#pp-hero")) return;
+    const hr = new Date().getHours();
+    const greet = hr < 5 ? T("לילה טוב", "Good night") : hr < 12 ? T("בוקר טוב", "Good morning") : hr < 17 ? T("צהריים טובים", "Good afternoon") : hr < 21 ? T("ערב טוב", "Good evening") : T("לילה טוב", "Good night");
+    const hero = el(`<div id="pp-hero" class="pp-no-tr">
+      <div class="pp-hero-main">
+        <div class="pp-hero-text"><h2>${greet} 👋</h2><p>${T("הרשת שלך מוגנת. כל הכלים במקום אחד:", "Your network is protected. Everything in one place:")}</p></div>
+        <form class="pp-hero-search" autocomplete="off">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input type="text" dir="ltr" placeholder="${T("איזה אתר לא עובד? למשל: example.com", "Which site doesn't work? e.g. example.com")}" aria-label="${T("בדיקת אתר", "Check a site")}">
+          <button class="pp-btn pp-btn-primary" type="submit">${T("בדוק", "Check")}</button>
+        </form>
+        <div class="pp-quick">
+          <button class="pp-chip-btn" data-q="pause5"><i class="fa-solid fa-pause"></i> ${T("השהה חסימה 5 דק'", "Pause 5 min")}</button>
+          <button class="pp-chip-btn" data-q="pause30"><i class="fa-solid fa-pause"></i> ${T("30 דק'", "30 min")}</button>
+          <button class="pp-chip-btn" data-q="pause60"><i class="fa-solid fa-pause"></i> ${T("שעה", "1 hour")}</button>
+          <button class="pp-chip-btn" data-q="resume"><i class="fa-solid fa-play"></i> ${T("הפעל חסימה", "Resume")}</button>
+          <button class="pp-chip-btn" data-q="devices"><i class="fa-solid fa-mobile-screen-button"></i> ${T("מכשירים", "Devices")}</button>
+          <button class="pp-chip-btn" data-q="health"><i class="fa-solid fa-heart-pulse"></i> ${T("בריאות השרת", "Health")}</button>
+        </div>
+      </div>
+      <div class="pp-insight">
+        <div class="pp-insight-head"><span><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("תובנות AI להיום", "Today's AI insights")}</span>
+          <button class="pp-icon-btn pp-insight-refresh" title="${T("רענן", "Refresh")}"><i class="fa-solid fa-rotate"></i></button></div>
+        <div class="pp-insight-body"><div class="pp-skeleton"></div><div class="pp-skeleton"></div><div class="pp-skeleton short"></div></div>
+      </div>
+    </div>`);
+    content.insertBefore(hero, content.firstChild);
+    hero.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = hero.querySelector("input").value.trim(); if (v) openCheck(v); });
+    hero.querySelector(".pp-quick").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-q]"); if (!b) return;
+      const q = b.dataset.q;
+      if (q === "devices") return openDevices();
+      if (q === "health") return openHealth();
+      try {
+        if (q === "resume") { await api("action", { action: "resume_blocking" }); toast(T("החסימה הופעלה", "Blocking enabled"), "ok"); }
+        else { const m = +q.replace("pause", ""); await api("action", { action: "pause_blocking", minutes: m }); toast(T(`החסימה מושהית ל-${m} דקות`, `Blocking paused for ${m} min`), "ok"); }
+      } catch (err) { toast(err.message, "err"); }
+    });
+    const ib = hero.querySelector(".pp-insight-body");
+    const loadInsight = async (force) => {
+      ib.innerHTML = '<div class="pp-skeleton"></div><div class="pp-skeleton"></div><div class="pp-skeleton short"></div>';
+      try {
+        const r = await api(force ? "ai_insight_refresh" : "ai_insight", force ? {} : undefined);
+        if (r.need_key) {
+          ib.innerHTML = `<p class="pp-muted">${T("חבר את עוזר ה-AI (חינם) כדי לקבל כאן תובנות יומיות על הרשת.", "Connect the free AI assistant to get daily insights here.")}</p>
+          <button class="pp-btn pp-btn-primary pp-btn-sm" data-setup>${T("חבר AI בחינם", "Connect AI for free")}</button>`;
+          ib.querySelector("[data-setup]").addEventListener("click", openSettings);
+        } else ib.innerHTML = md(r.text || "");
+      } catch (err) { ib.innerHTML = `<p class="pp-muted">${esc(err.message)}</p>`; }
+    };
+    hero.querySelector(".pp-insight-refresh").addEventListener("click", () => loadInsight(true));
+    loadInsight(false);
+  }
+
+  // ------------------------------------------------------------------ AI chat
+  const chat = { history: [] };
+  try { chat.history = JSON.parse(sessionStorage.getItem("pp_chat") || "[]"); } catch (e) { chat.history = []; }
+  const saveChat = () => { try { sessionStorage.setItem("pp_chat", JSON.stringify(chat.history.slice(-30))); } catch (e) { /* ignore */ } };
+  const ACTION_LABEL = {
+    allow_domain: (a) => T(`לפתוח את ${a.domain}`, `Allow ${a.domain}`),
+    deny_domain: (a) => T(`לחסום את ${a.domain}`, `Block ${a.domain}`),
+    pause_blocking: (a) => T(`להשהות חסימה ל-${a.minutes || 5} דקות`, `Pause blocking ${a.minutes || 5} min`),
+    resume_blocking: () => T("להפעיל חסימה מחדש", "Resume blocking"),
+    block_device: (a) => T(`לנתק אינטרנט ל-${a.name || a.ip}${a.minutes ? ` ל-${a.minutes} דק'` : ""}`, `Cut internet for ${a.name || a.ip}`),
+    unblock_device: (a) => T(`לחבר מחדש את ${a.name || a.ip}`, `Reconnect ${a.name || a.ip}`),
+    update_gravity: () => T("לעדכן את רשימות החסימה", "Update blocklists"),
+    restart_dns: () => T("להפעיל מחדש את ה-DNS", "Restart DNS"),
+  };
+  function trimHistory(h) {
+    const out = []; let size = 0;
+    for (let i = h.length - 1; i >= 0 && out.length < 12; i--) {
+      const c = h[i].content.length > 1500 ? h[i].content.slice(0, 1500) + "…" : h[i].content;
+      size += c.length; if (size > 5000 && out.length) break;
+      out.unshift({ role: h[i].role, content: c });
+    }
+    return out;
+  }
+  function openAI() {
+    const c = el(`<div class="pp-chat pp-no-tr">
+      <div class="pp-chat-log" aria-live="polite"></div>
+      <div class="pp-suggest"></div>
+      <form class="pp-chat-form"><textarea rows="1" placeholder="${T("שאל אותי כל דבר על הרשת והשרת...", "Ask anything about your network...")}" aria-label="${T("הודעה", "Message")}"></textarea>
+      <button class="pp-btn pp-btn-primary pp-send" type="submit" aria-label="${T("שלח", "Send")}"><i class="fa-solid fa-paper-plane"></i></button></form>
+      <div class="pp-chat-foot"><button class="pp-link" data-clear>${T("שיחה חדשה", "New chat")}</button><span class="pp-muted pp-provider"></span></div>
+    </div>`);
+    const p = openPanel("ai", T("עוזר AI", "AI assistant"), "fa-wand-magic-sparkles", c, { wide: true });
+    const log = c.querySelector(".pp-chat-log"), ta = c.querySelector("textarea"), form = c.querySelector("form");
+    const sugg = [T("תן לי סיכום של היום", "Summarize today"), T("למה האתר ynet.co.il לא עובד?", "Why doesn't a site work?"),
+      T("איזה מכשיר הכי פעיל היום?", "Which device is most active?"), T("יש משהו חשוד ברשת?", "Anything suspicious?"), T("מה מצב השרת?", "How is the server?")];
+    const sg = c.querySelector(".pp-suggest");
+    sugg.forEach((s) => { const b = el(`<button class="pp-chip-btn" type="button"></button>`); b.textContent = s; b.addEventListener("click", () => send(s)); sg.appendChild(b); });
+    function bubble(role, html) {
+      const b = el(`<div class="pp-msg pp-msg-${role}"><div class="pp-msg-body"></div></div>`);
+      b.querySelector(".pp-msg-body").innerHTML = html;
+      log.appendChild(b);
+      log.scrollTop = log.scrollHeight;
+      return b;
+    }
+    function renderActions(container, actions) {
+      if (!actions || !actions.length) return;
+      const wrap = el('<div class="pp-actions"></div>');
+      for (const a of actions) {
+        const label = (ACTION_LABEL[a.action] || (() => a.action))(a);
+        const card = el(`<div class="pp-action"><div><b>${esc(label)}</b><p>${esc(a.reason || "")}</p></div>
+          <div class="pp-row-end"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-no>${T("לא", "No")}</button><button class="pp-btn pp-btn-primary pp-btn-sm" data-yes>${T("אשר ובצע", "Confirm")}</button></div></div>`);
+        card.querySelector("[data-no]").addEventListener("click", () => { card.classList.add("pp-done"); card.querySelector(".pp-row-end").innerHTML = `<span class="pp-muted">${T("בוטל", "Dismissed")}</span>`; });
+        card.querySelector("[data-yes]").addEventListener("click", async (e) => {
+          e.target.disabled = true;
+          try {
+            await api("action", a);
+            card.classList.add("pp-done");
+            card.querySelector(".pp-row-end").innerHTML = `<span class="pp-ok"><i class="fa-solid fa-check"></i> ${T("בוצע", "Done")}</span>`;
+            chat.history.push({ role: "user", content: T(`[המשתמש אישר ובוצע: ${label}]`, `[User confirmed: ${label}]`) }); saveChat();
+          } catch (err) { e.target.disabled = false; toast(err.message, "err"); }
+        });
+        wrap.appendChild(card);
+      }
+      container.appendChild(wrap);
+    }
+    function renderHistory() {
+      log.innerHTML = "";
+      if (!chat.history.length) {
+        bubble("assistant", md(T("היי! אני **עוזר ה-AI** 🤖\nאני יכול לבדוק למה אתר חסום, להראות מי פעיל ברשת, לבדוק את בריאות השרת ולהציע תיקונים. כל שינוי מתבצע רק אחרי שתאשר.", "Hi! I'm **the AI assistant**. I can check why a site is blocked, see who's active and suggest fixes. Changes happen only after you confirm.")));
+        sg.style.display = "";
+      } else sg.style.display = "none";
+      for (const m of chat.history) if (!/^\[/.test(m.content)) bubble(m.role, m.role === "user" ? "<p>" + esc(m.content) + "</p>" : md(m.content));
+    }
+    async function send(text) {
+      text = (text || "").trim(); if (!text) return;
+      sg.style.display = "none";
+      chat.history.push({ role: "user", content: text }); saveChat();
+      bubble("user", "<p>" + esc(text) + "</p>");
+      ta.value = ""; ta.style.height = "";
+      const typing = bubble("assistant", '<div class="pp-typing"><span></span><span></span><span></span></div>');
+      form.querySelector("button").disabled = true;
+      try {
+        const r = await api("ai_chat", { messages: trimHistory(chat.history) });
+        typing.remove();
+        if (r.need_key) { chat.history.pop(); saveChat(); bubble("assistant", md(T("כדי שאוכל לענות צריך לחבר ספק AI חינמי. זה לוקח דקה:", "Connect a free AI provider first:"))); log.lastChild.querySelector(".pp-msg-body").appendChild(keySetup(() => { closePanel(); openAI(); })); return; }
+        chat.history.push({ role: "assistant", content: r.reply }); saveChat();
+        const b = bubble("assistant", md(r.reply));
+        renderActions(b.querySelector(".pp-msg-body"), r.actions);
+        if (r.provider) c.querySelector(".pp-provider").textContent = T("ענה: ", "Answered by: ") + r.provider;
+        log.scrollTop = log.scrollHeight;
+      } catch (err) {
+        typing.remove(); chat.history.pop(); saveChat();
+        bubble("assistant", `<p class="pp-err"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(err.message)}</p>`);
+      } finally { form.querySelector("button").disabled = false; ta.focus(); }
+    }
+    form.addEventListener("submit", (e) => { e.preventDefault(); send(ta.value); });
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(ta.value); } });
+    ta.addEventListener("input", () => { ta.style.height = ""; ta.style.height = Math.min(ta.scrollHeight, 140) + "px"; });
+    c.querySelector("[data-clear]").addEventListener("click", () => { chat.history = []; saveChat(); renderHistory(); });
+    renderHistory();
+    api("ai_config").then((cfg) => {
+      const el2 = c.querySelector(".pp-provider");
+      el2.textContent = cfg.mode === "auto" ? T(`מצב אוטומטי · ${cfg.chain.length} ספקים זמינים`, `Auto · ${cfg.chain.length} providers`) : (cfg.providers[cfg.mode] || {}).name || cfg.mode;
+    }).catch(() => {});
+    return p;
+  }
+
+  // Add or change the key/model of one provider. Calls onSaved after a successful test.
+  function keySetup(onSaved, only) {
+    const box = el(`<div class="pp-keysetup">
+      <label>${T("ספק", "Provider")}<select class="pp-input" data-prov></select></label>
+      <ol class="pp-steps" data-steps><li>${T("פתח את", "Open")} <a target="_blank" rel="noopener" data-link></a> ${T("והירשם (חינם)", "and sign up (free)")}</li>
+      <li>${T("צור מפתח API והעתק אותו", "Create an API key and copy it")}</li><li>${T("הדבק אותו כאן:", "Paste it here:")}</li></ol>
+      <input class="pp-input" dir="ltr" data-url placeholder="https://my-server/v1/chat/completions" hidden>
+      <input class="pp-input" type="password" dir="ltr" data-key placeholder="API key" autocomplete="off">
+      <input class="pp-input" dir="ltr" data-model placeholder="model">
+      <div class="pp-row-end"><button class="pp-btn pp-btn-primary" data-save>${T("שמור ובדוק", "Save & test")}</button></div>
+      <p class="pp-muted pp-small">${T("המפתח נשמר רק בשרת שלך. במסלולים חינמיים הספק עשוי להשתמש בשאלות לשיפור המודלים, אז אל תכתוב בצ'אט פרטים רגישים.", "Keys are stored only on your server. Free tiers may use prompts for training.")}</p>
+    </div>`);
+    const sel = box.querySelector("[data-prov]"), link = box.querySelector("[data-link]");
+    const urlIn = box.querySelector("[data-url]"), keyIn = box.querySelector("[data-key]"), modelIn = box.querySelector("[data-model]");
+    let cfg = null;
+    const upd = () => {
+      const pr = cfg.providers[sel.value], custom = sel.value === "custom";
+      box.querySelector("[data-steps]").hidden = custom || pr.keyless;
+      urlIn.hidden = !custom;
+      keyIn.placeholder = custom || pr.keyless ? T("מפתח (לא חובה)", "Key (optional)") : "API key";
+      link.href = pr.signup; link.textContent = (pr.signup || "").replace("https://", "");
+      modelIn.placeholder = T("מודל (ריק = ", "model (empty = ") + (pr.default_model || "default") + ")";
+      modelIn.value = custom ? cfg.custom.model : pr.model;
+      if (custom) urlIn.value = cfg.custom.url;
+    };
+    api("ai_config").then((c) => {
+      cfg = c;
+      for (const k of c.order) if (!only || k === only) sel.appendChild(el(`<option value="${k}">${esc(c.providers[k].name)}</option>`));
+      if (only) sel.value = only;
+      sel.addEventListener("change", upd); upd();
+    }).catch((e) => toast(e.message, "err"));
+    box.querySelector("[data-save]").addEventListener("click", async (e) => {
+      const prov = sel.value, key = keyIn.value.trim(), pr = cfg && cfg.providers[prov];
+      if (!pr) return;
+      if (prov === "custom" && !urlIn.value.trim()) return toast(T("הזן כתובת שרת", "Enter a server URL"), "err");
+      if (!key && !pr.keyless && prov !== "custom" && !pr.has_key) return toast(T("הדבק מפתח קודם", "Paste a key first"), "err");
+      e.target.disabled = true;
+      try {
+        const body = { provider: prov, model: modelIn.value.trim() };
+        if (key) body.key = key;
+        if (prov === "custom") body.url = urlIn.value.trim();
+        await api("ai_config_set", body);
+        const t = await api("ai_test", { provider: prov });
+        toast(T("עובד ✓ ", "Works ✓ ") + t.provider + ": " + (t.reply || ""), "ok");
+        if (onSaved) onSaved();
+      } catch (err) { toast(err.message, "err"); }
+      finally { e.target.disabled = false; }
+    });
+    return box;
+  }
+
+  // ------------------------------------------------------------------ domain check
+  function friendlyList(addr) {
+    const a = (addr || "").toLowerCase();
+    const map = [["porn", T("אתרי פורנו", "Adult content")], ["gambling", T("הימורים", "Gambling")], ["phishing", T("פישינג", "Phishing")],
+      ["scam", T("הונאות", "Scams")], ["ransomware", T("כופרה", "Ransomware")], ["malware", T("נוזקות", "Malware")], ["malicious", T("אתרים זדוניים", "Malicious")],
+      ["smart", T("טלוויזיות חכמות", "Smart TV")], ["lg", "LG TV"], ["stevenblack", T("פרסומות ומעקב", "Ads & tracking")]];
+    for (const [k, v] of map) if (a.includes(k)) return v;
+    return T("רשימת חסימה", "Blocklist");
+  }
+  function openCheck(initial) {
+    const c = el(`<div class="pp-check pp-no-tr">
+      <p class="pp-muted">${T("הקלד אתר שלא נפתח, ואגיד לך אם Pi-hole חוסם אותו ולמה.", "Type a site that doesn't open and I'll tell you if and why it's blocked.")}</p>
+      <form class="pp-row"><input class="pp-input" dir="ltr" placeholder="example.com" value="${esc(initial || "")}" aria-label="${T("אתר", "Site")}"><button class="pp-btn pp-btn-primary">${T("בדוק", "Check")}</button></form>
+      <div class="pp-check-result"></div></div>`);
+    openPanel("check", T("למה האתר חסום?", "Why is it blocked?"), "fa-magnifying-glass-chart", c);
+    const res = c.querySelector(".pp-check-result"), inp = c.querySelector("input");
+    async function run() {
+      const d = inp.value.trim(); if (!d) return;
+      res.innerHTML = '<div class="pp-skeleton"></div><div class="pp-skeleton short"></div>';
+      try {
+        const r = await api("check_domain", { domain: d });
+        const V = { blocked: ["pp-bad", "fa-ban", T("חסום", "Blocked")], allowed: ["pp-good", "fa-circle-check", T("מותר במפורש", "Explicitly allowed")], clean: ["pp-good", "fa-circle-check", T("לא חסום", "Not blocked")] }[r.verdict];
+        let h = `<div class="pp-verdict ${V[0]}"><i class="fa-solid ${V[1]}"></i><div><b dir="ltr">${esc(r.domain)}</b><span>${V[2]}</span></div></div>`;
+        const blockLists = r.lists.filter((l) => l.type === "block" && l.enabled);
+        const rules = r.rules.filter((x) => x.enabled);
+        if (blockLists.length || rules.length) {
+          h += `<h5>${T("הסיבות", "Reasons")}</h5><ul class="pp-reasons">`;
+          for (const l of blockLists) h += `<li><i class="fa-solid fa-list"></i> <b>${esc(friendlyList(l.address))}</b> <span class="pp-muted pp-ltr" dir="ltr">${esc((l.address || "").replace(/^https?:\/\//, "").slice(0, 70))}</span></li>`;
+          for (const x of rules) h += `<li><i class="fa-solid ${x.type === "allow" ? "fa-check" : "fa-hand"}"></i> ${x.type === "allow" ? T("חוק היתר", "Allow rule") : T("חוק חסימה", "Block rule")} (${x.kind === "regex" ? "Regex" : T("מדויק", "exact")}): <code dir="ltr">${esc(x.domain)}</code> ${x.comment ? `<span class="pp-muted">${esc(x.comment)}</span>` : ""}</li>`;
+          h += "</ul>";
+        } else if (r.verdict === "clean") {
+          h += `<p class="pp-muted">${T("Pi-hole לא חוסם את האתר הזה. אם הוא לא עובד, הבעיה כנראה באתר עצמו, בחיבור או בדפדפן.", "Pi-hole doesn't block this site. If it fails, the issue is elsewhere.")}</p>`;
+        }
+        h += '<div class="pp-row-end pp-gap">';
+        if (r.verdict === "blocked") h += `<button class="pp-btn pp-btn-primary" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח את האתר", "Allow site")}</button>`;
+        if (r.verdict !== "blocked") h += `<button class="pp-btn pp-btn-danger" data-do="deny"><i class="fa-solid fa-ban"></i> ${T("חסום את האתר", "Block site")}</button>`;
+        h += `<button class="pp-btn pp-btn-ghost" data-do="ai"><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("שאל את ה-AI", "Ask AI")}</button></div>`;
+        res.innerHTML = h;
+        res.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", async () => {
+          const k = b.dataset.do;
+          if (k === "ai") { closePanel(); setTimeout(() => { openAI(); const ta = $(".pp-chat textarea"); if (ta) { ta.value = T(`למה האתר ${r.domain} חסום ומה עושים?`, `Why is ${r.domain} blocked?`); ta.focus(); } }, 280); return; }
+          const ok = await confirmBox(k === "allow" ? T("לפתוח את האתר?", "Allow this site?") : T("לחסום את האתר?", "Block this site?"), r.domain, k === "allow" ? T("פתח", "Allow") : T("חסום", "Block"), k !== "allow");
+          if (!ok) return;
+          try { await api("action", { action: k === "allow" ? "allow_domain" : "deny_domain", domain: r.domain }); toast(k === "allow" ? T("האתר נפתח. ייתכן שצריך לרענן את הדפדפן.", "Allowed. Refresh your browser.") : T("האתר נחסם", "Blocked"), "ok"); run(); }
+          catch (err) { toast(err.message, "err"); }
+        }));
+      } catch (err) { res.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
+    }
+    c.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); run(); });
+    if (initial) run();
+  }
+
+  // ------------------------------------------------------------------ devices
+  function devIcon(d) {
+    const s = (d.vendor + " " + d.name).toLowerCase();
+    if (/lg |lge|webos|tv|samsung.*tv|roku|chromecast|android-?tv|bravia/.test(s)) return "fa-tv";
+    if (/iphone|ipad|android|galaxy|xiaomi|oneplus|oppo|realme|huawei|pixel|phone/.test(s)) return "fa-mobile-screen-button";
+    if (/apple|mac/.test(s)) return "fa-laptop";
+    if (/sony|playstation|xbox|nintendo/.test(s)) return "fa-gamepad";
+    if (/raspberry|espressif|tuya|shelly|sonoff|amazon|echo|google home|nest/.test(s)) return "fa-microchip";
+    if (/print|epson|hp |canon|brother/.test(s)) return "fa-print";
+    if (/router|tp-link|netgear|asus|zte|d-link|ubiquiti/.test(s)) return "fa-wifi";
+    return "fa-laptop";
+  }
+  function openDevices() {
+    const c = el(`<div class="pp-devices pp-no-tr">
+      <div class="pp-row"><input class="pp-input" placeholder="${T("חיפוש מכשיר...", "Search device...")}" aria-label="${T("חיפוש", "Search")}"><button class="pp-icon-btn" data-reload title="${T("רענן", "Refresh")}"><i class="fa-solid fa-rotate"></i></button></div>
+      <p class="pp-muted pp-small">${T("ניתוק אינטרנט עובד דרך ה-DNS של Pi-hole. מכשיר שמשתמש ב-DNS אחר (למשל DNS מאובטח בדפדפן או ממסר פרטי של אפל) עלול לעקוף אותו.", "Cutting internet works via Pi-hole DNS; devices using other DNS may bypass it.")}</p>
+      <div class="pp-dev-grid"><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div></div></div>`);
+    openPanel("devices", T("מכשירים בבית", "Home devices"), "fa-mobile-screen-button", c, { wide: true });
+    const grid = c.querySelector(".pp-dev-grid"), search = c.querySelector("input");
+    let list = [];
+    function render() {
+      const f = search.value.trim().toLowerCase();
+      const items = list.filter((d) => !f || (d.name + d.ip + d.vendor + d.mac).toLowerCase().includes(f));
+      if (!items.length) { grid.innerHTML = `<p class="pp-muted">${T("לא נמצאו מכשירים", "No devices found")}</p>`; return; }
+      grid.innerHTML = "";
+      for (const d of items) {
+        const online = Date.now() / 1000 - d.last < 600;
+        const card = el(`<div class="pp-dev ${d.blocked ? "pp-dev-blocked" : ""}">
+          <div class="pp-dev-top"><span class="pp-dev-icon"><i class="fa-solid ${devIcon(d)}"></i></span>
+          <div class="pp-dev-id"><b>${esc(d.name || d.vendor || T("מכשיר לא מזוהה", "Unknown device"))} <button class="pp-rename" title="${T("תן שם למכשיר", "Rename")}" aria-label="${T("תן שם למכשיר", "Rename")}"><i class="fa-solid fa-pen"></i></button></b><span dir="ltr">${esc(d.ip)}</span></div>
+          <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
+          <div class="pp-dev-meta"><span>${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
+          <div class="pp-dev-actions"></div></div>`);
+        card.querySelector(".pp-rename").addEventListener("click", () => {
+          const b = card.querySelector(".pp-dev-id b");
+          const inp = el(`<input class="pp-input pp-rename-input" maxlength="40" placeholder="${T("למשל: הטלפון של נועה", "e.g. Kids tablet")}">`);
+          inp.value = d.name || "";
+          b.replaceWith(inp); inp.focus();
+          const save = async () => {
+            if (inp.dataset.done) return; inp.dataset.done = 1;
+            try { await api("set_name", { mac: d.mac || "ip-" + d.ip, name: inp.value }); d.name = inp.value.trim(); toast(T("השם נשמר", "Saved"), "ok"); }
+            catch (err) { toast(err.message, "err"); }
+            render();
+          };
+          inp.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); if (e.key === "Escape") render(); });
+          inp.addEventListener("blur", save);
+        });
+        const acts = card.querySelector(".pp-dev-actions");
+        if (d.blocked) {
+          const b = el(`<button class="pp-btn pp-btn-primary pp-btn-sm"><i class="fa-solid fa-plug"></i> ${T("חבר מחדש", "Reconnect")}</button>`);
+          b.addEventListener("click", () => act({ action: "unblock_device", ip: d.ip }, T("המכשיר חובר", "Reconnected")));
+          acts.appendChild(b);
+        } else {
+          for (const [m, lab] of [[30, T("30 דק'", "30m")], [60, T("שעה", "1h")], [0, T("עד שאחבר", "Until I say")]]) {
+            const b = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-power-off"></i> ${lab}</button>`);
+            b.addEventListener("click", async () => {
+              const ok = await confirmBox(T("לנתק אינטרנט?", "Cut internet?"), `${d.name || d.ip}${m ? T(` ל-${m} דקות`, ` for ${m} min`) : T(" עד שתחבר מחדש", " until reconnected")}`, T("נתק", "Cut off"), true);
+              if (ok) act({ action: "block_device", ip: d.ip, minutes: m, name: d.name || d.vendor }, T("האינטרנט נותק", "Internet cut"));
+            });
+            acts.appendChild(b);
+          }
+        }
+        grid.appendChild(card);
+      }
+    }
+    async function act(a, msg) { try { await api("action", a); toast(msg, "ok"); load(); } catch (err) { toast(err.message, "err"); } }
+    async function load() {
+      try { list = (await api("devices")).devices; render(); }
+      catch (err) { grid.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
+    }
+    search.addEventListener("input", render);
+    c.querySelector("[data-reload]").addEventListener("click", load);
+    load();
+  }
+
+  // ------------------------------------------------------------------ health
+  function gauge(label, pct, sub, icon) {
+    const p = Math.max(0, Math.min(100, Math.round(pct || 0)));
+    const cls = p >= 90 ? "pp-bad" : p >= 75 ? "pp-warn" : "pp-good";
+    return `<div class="pp-gauge ${cls}"><div class="pp-ring" style="--p:${p}"><span>${p}%</span></div><div><b><i class="fa-solid ${icon}"></i> ${label}</b><span class="pp-muted">${sub}</span></div></div>`;
+  }
+  function openHealth() {
+    const c = el(`<div class="pp-health pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton"></div></div>`);
+    const p = openPanel("health", T("בריאות השרת", "Server health"), "fa-heart-pulse", c, { wide: true });
+    let poll = 0;
+    p._onClose = () => clearTimeout(poll);
+    async function load() {
+      try {
+        const h = await api("health");
+        const down = h.services.filter((s) => s.state !== "active");
+        const u = h.updates;
+        let html = `<div class="pp-health-top"><div><h4>${esc(h.hostname)}</h4><span class="pp-muted">${T("פועל כבר", "Up for")} ${dur(h.uptime)}${h.temp != null ? ` · 🌡️ ${h.temp}°C` : ""}</span></div>
+          <span class="pp-status ${down.length ? "pp-st-bad" : "pp-st-good"}">${down.length ? T(`${down.length} שירותים לא פעילים`, `${down.length} services down`) : T("הכל תקין", "All good")}</span></div>
+          <div class="pp-gauges">${gauge(T("מעבד", "CPU"), h.cpu.pct, `${T("עומס", "load")} ${h.cpu.load[0]} / ${h.cpu.cores} ${T("ליבות", "cores")}`, "fa-microchip")}
+          ${gauge(T("זיכרון", "Memory"), h.ram.pct, `${fmtBytes(h.ram.used)} / ${fmtBytes(h.ram.total)}`, "fa-memory")}
+          ${gauge(T("דיסק", "Disk"), h.disk.pct, `${fmtBytes(h.disk.used)} / ${fmtBytes(h.disk.total)}`, "fa-hard-drive")}</div>
+          <h5>${T("שירותים", "Services")}</h5><div class="pp-services">${h.services.map((s) => `<div class="pp-svc"><span class="pp-dot ${s.state === "active" ? "on" : s.state === "inactive" ? "off" : "bad"}"></span>${esc(s.label)}<span class="pp-muted pp-small">${s.state === "active" ? T("פעיל", "running") : esc(s.state)}</span></div>`).join("")}</div>
+          <h5>${T("עדכונים ותחזוקה", "Updates & maintenance")}</h5>
+          <div class="pp-maint">
+            <div class="pp-maint-row"><div><b>${u.job.running ? T("מעדכן עכשיו...", "Updating now...") : u.count == null ? T("בודק עדכונים...", "Checking...") : u.count ? T(`${u.count} עדכוני מערכת ממתינים`, `${u.count} updates pending`) : T("המערכת מעודכנת ✓", "System up to date ✓")}</b>
+              <span class="pp-muted pp-small">${u.checked ? T("נבדק ", "checked ") + ago(u.checked) : ""}${h.reboot_required ? " · " + T("נדרשת הפעלה מחדש", "reboot required") : ""}</span></div>
+              <button class="pp-btn pp-btn-primary pp-btn-sm" data-m="update" ${u.job.running || !u.count ? "disabled" : ""}><i class="fa-solid fa-download"></i> ${T("עדכן עכשיו", "Update now")}</button></div>
+            <div class="pp-maint-row"><div><b>${T("רשימות חסימה", "Blocklists")}</b><span class="pp-muted pp-small">${T("מתעדכנות אוטומטית פעם בשבוע", "auto-updated weekly")}</span></div>
+              <button class="pp-btn pp-btn-ghost pp-btn-sm" data-m="gravity"><i class="fa-solid fa-rotate"></i> ${T("עדכן רשימות", "Update lists")}</button></div>
+            <div class="pp-maint-row"><div><b>${T("שרת DNS", "DNS server")}</b><span class="pp-muted pp-small">${T("אם אתרים נטענים לאט או לא בכלל", "if sites load slowly")}</span></div>
+              <button class="pp-btn pp-btn-ghost pp-btn-sm" data-m="dns"><i class="fa-solid fa-power-off"></i> ${T("הפעל מחדש", "Restart")}</button></div>
+            ${h.fail2ban_banned != null ? `<div class="pp-maint-row"><div><b>Fail2Ban</b><span class="pp-muted pp-small">${T("כתובות חסומות כרגע אחרי ניסיונות פריצה", "currently banned IPs")}: ${h.fail2ban_banned}</span></div></div>` : ""}
+          </div><pre class="pp-log" ${u.job.running || u.job.finished ? "" : "hidden"}></pre>`;
+        c.innerHTML = html;
+        c.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", async () => {
+          const m = b.dataset.m;
+          const conf = { update: [T("לעדכן את המערכת?", "Update system?"), T("זה יכול לקחת כמה דקות. השרת ימשיך לעבוד בזמן העדכון.", "This may take a few minutes.")],
+            gravity: [T("לעדכן את רשימות החסימה?", "Update blocklists?"), T("ייקח כדקה.", "Takes about a minute.")], dns: [T("להפעיל מחדש את ה-DNS?", "Restart DNS?"), T("האינטרנט יעצור לשנייה-שתיים.", "Internet pauses for a second.")] }[m];
+          if (!(await confirmBox(conf[0], conf[1], T("אישור", "OK")))) return;
+          try {
+            await api("action", { action: m === "update" ? "system_update" : m === "gravity" ? "update_gravity" : "restart_dns" });
+            toast(T("התחיל ✓", "Started ✓"), "ok");
+            if (m === "update") load();
+          } catch (err) { toast(err.message, "err"); }
+        }));
+        if (u.job.running || u.job.finished) {
+          const lg = await api("update_log");
+          const pre = c.querySelector(".pp-log");
+          pre.textContent = lg.lines.join("\n") + (lg.job.finished ? "\n\n" + (lg.job.ok ? T("✓ העדכון הסתיים בהצלחה", "✓ Update finished") : T("✗ העדכון נכשל", "✗ Update failed")) : "");
+          pre.scrollTop = pre.scrollHeight;
+        }
+        if (u.job.running) poll = setTimeout(load, 4000);
+      } catch (err) { c.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
+    }
+    load();
+  }
+
+  // ------------------------------------------------------------------ settings
+  function openSettings() {
+    const c = el(`<div class="pp-settings pp-no-tr">
+      <section><h5>${T("תצוגה", "Display")}</h5>
+        <div class="pp-maint-row"><div><b>${T("שפה", "Language")}</b></div><div class="pp-seg" data-seg="lang"><button data-v="he">עברית</button><button data-v="en">English</button></div></div>
+        <div class="pp-maint-row"><div><b>${T("ערכת צבעים", "Theme")}</b></div><div class="pp-seg" data-seg="theme"><button data-v="dark">${T("כהה", "Dark")}</button><button data-v="light">${T("בהיר", "Light")}</button></div></div>
+      </section>
+      <section><h5>${T("עוזר AI", "AI assistant")}</h5><div class="pp-ai-status pp-muted">${T("טוען...", "Loading...")}</div></section>
+      <section><h5>${T("אודות", "About")}</h5><p class="pp-muted pp-small">${T("Pi-hole Plus מוסיף ל-Pi-hole תרגום לעברית, עיצוב חדש, עוזר AI, ניהול מכשירים ובריאות שרת. הוא מתקין את עצמו מחדש אוטומטית אחרי עדכוני Pi-hole.", "Pi-hole Plus adds Hebrew, a new design, an AI assistant, device control and server health to Pi-hole, and re-applies itself after Pi-hole updates.")}</p></section>
+    </div>`);
+    openPanel("settings", T("הגדרות Pi-hole Plus", "Pi-hole Plus settings"), "fa-sliders", c);
+    const segs = { lang: store.get("pp_lang", "he"), theme: store.get("pp_theme", "dark") };
+    c.querySelectorAll("[data-seg]").forEach((s) => {
+      const k = s.dataset.seg;
+      s.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("on", b.dataset.v === segs[k]);
+        b.addEventListener("click", () => {
+          if (k === "lang") { if (b.dataset.v !== segs.lang) { store.set("pp_lang", b.dataset.v); location.reload(); } return; }
+          if (b.dataset.v !== store.get("pp_theme", "dark")) toggleTheme();
+          s.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+        });
+      });
+    });
+    const st = c.querySelector(".pp-ai-status");
+    async function showAI() {
+      try {
+        const cfg = await api("ai_config");
+        const modeOpts = [`<option value="auto">${T("אוטומטי: עובר לספק הבא אם אחד נכשל (מומלץ)", "Auto: fall back to the next provider (recommended)")}</option>`]
+          .concat(cfg.order.filter((k) => cfg.providers[k].ready).map((k) => `<option value="${k}">${T("רק ", "Only ")}${esc(cfg.providers[k].name)}</option>`));
+        st.innerHTML = `<label class="pp-mode">${T("איזה ספק להפעיל", "Which provider to use")}<select class="pp-input" data-mode>${modeOpts.join("")}</select></label>
+          <div class="pp-provs"></div>
+          <p class="pp-muted pp-small">${T("ספקים ללא מפתח עובדים מיד, בלי הרשמה, אבל הם איטיים ומוגבלים יותר. מפתח חינמי (למשל Gemini או Groq) נותן תשובות טובות ומהירות יותר.", "Keyless providers work right away but are slower and limited. A free key (Gemini, Groq) gives better answers.")}</p>`;
+        const ms = st.querySelector("[data-mode]");
+        ms.value = cfg.mode;
+        ms.addEventListener("change", async () => { try { await api("ai_config_set", { mode: ms.value }); toast(T("נשמר", "Saved"), "ok"); } catch (e) { toast(e.message, "err"); } });
+        const list = st.querySelector(".pp-provs");
+        for (const k of cfg.order) {
+          const pr = cfg.providers[k];
+          const status = pr.keyless ? `<span class="pp-status pp-st-good">${T("ללא מפתח", "No key")}</span>`
+            : pr.ready ? `<span class="pp-status pp-st-good">${T("מחובר", "Connected")} <span dir="ltr">${esc(pr.key_hint)}</span></span>`
+            : `<span class="pp-status pp-st-idle">${T("לא מחובר", "Not set")}</span>`;
+          const row = el(`<div class="pp-prov"><div class="pp-prov-head"><b>${esc(pr.name)}</b>${status}
+            ${cfg.last === k ? `<span class="pp-muted pp-small">${T("ענה אחרון", "last used")}</span>` : ""}</div>
+            <div class="pp-row">
+              ${pr.ready ? `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-a="test">${T("בדיקה", "Test")}</button>` : ""}
+              <button class="pp-btn ${pr.ready ? "pp-btn-ghost" : "pp-btn-primary"} pp-btn-sm" data-a="edit">${pr.keyless ? T("מודל", "Model") : pr.ready ? T("ערוך", "Edit") : T("חבר", "Connect")}</button>
+              ${pr.has_key || (k === "custom" && pr.ready) ? `<button class="pp-btn pp-btn-danger pp-btn-sm" data-a="remove">${T("הסר", "Remove")}</button>` : ""}
+            </div><div class="pp-prov-edit"></div></div>`);
+          const t = row.querySelector('[data-a="test"]');
+          if (t) t.addEventListener("click", async () => { t.disabled = true; try { const r = await api("ai_test", { provider: k }); toast(`✓ ${r.provider}: ${r.reply}`, "ok"); } catch (e) { toast(e.message, "err"); } finally { t.disabled = false; } });
+          row.querySelector('[data-a="edit"]').addEventListener("click", () => { const ed = row.querySelector(".pp-prov-edit"); if (ed.firstChild) { ed.innerHTML = ""; return; } ed.appendChild(keySetup(showAI, k)); });
+          const rm = row.querySelector('[data-a="remove"]');
+          if (rm) rm.addEventListener("click", async () => { if (await confirmBox(T("להסיר את המפתח?", "Remove key?"), pr.name, T("הסר", "Remove"), true)) { await api("ai_config_set", { provider: k, remove_key: true }); showAI(); } });
+          list.appendChild(row);
+        }
+      } catch (e) { st.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; }
+    }
+    showAI();
+  }
+
+  // ------------------------------------------------------------------ boot
+  function boot() {
+    injectSidebar();
+    injectNavbar();
+    injectFab();
+    injectHero();
+    const m = location.hash.match(/^#pp-(\w+)/);
+    if (m) { const t = TOOLS.find((x) => x.id === m[1]); if (t) t.open(); }
+  }
+  boot();
+  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings };
+})();

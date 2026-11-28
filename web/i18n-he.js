@@ -1,0 +1,242 @@
+/* Pi-hole Plus : Hebrew dictionary for the Pi-hole web interface + early page setup (direction/theme). */
+(function () {
+  "use strict";
+  var lang = "he", theme = "dark";
+  try { lang = localStorage.getItem("pp_lang") || "he"; theme = localStorage.getItem("pp_theme") || "dark"; } catch (e) {}
+  var de = document.documentElement;
+  de.classList.add("pp", "pp-theme-" + theme);
+  if (lang === "he") { de.setAttribute("lang", "he"); de.setAttribute("dir", "rtl"); de.classList.add("pp-he"); }
+
+  window.PP_HE = {
+    // ---- navigation / sidebar
+    "Main": "ראשי", "Dashboard": "לוח בקרה", "Query Log": "יומן שאילתות", "Group Management": "ניהול קבוצות",
+    "Groups": "קבוצות", "Clients": "מכשירים", "Domains": "דומיינים", "Lists": "רשימות", "DNS Control": "בקרת DNS",
+    "Disable Blocking": "השבתת חסימה", "Enable Blocking": "הפעלת חסימה", "Indefinitely": "ללא הגבלת זמן",
+    "For 10 seconds": "ל-10 שניות", "For 30 seconds": "ל-30 שניות", "For 5 minutes": "ל-5 דקות",
+    "Custom time": "זמן מותאם", "Local DNS Records": "רשומות DNS מקומיות", "System": "מערכת", "Settings": "הגדרות",
+    "Tools": "כלים", "Pi-hole diagnosis": "אבחון Pi-hole", "Update Gravity": "עדכון רשימות חסימה",
+    "Search Lists": "חיפוש ברשימות", "Network": "רשת", "Interfaces": "ממשקי רשת", "Tail log files": "צפייה ביומנים",
+    "Teleporter": "גיבוי ושחזור", "All settings": "כל ההגדרות", "Privacy": "פרטיות", "Web interface / API": "ממשק ווב / API",
+    "DHCP": "DHCP", "DNS": "DNS", "Donate": "תרומה", "Log out": "התנתקות", "Documentation": "תיעוד",
+    "Status": "מצב", "Active": "פעיל", "Offline": "לא מקוון", "Blocking": "חוסם", "Blocking enabled": "החסימה פעילה",
+    "Blocking disabled": "החסימה מושבתת", "Unknown": "לא ידוע", "hostname:": "שם שרת:", "Open Source Ad Blocker": "חוסם פרסומות בקוד פתוח",
+    "Pi-hole Website": "אתר Pi-hole", "Pi-hole Discourse": "פורום Pi-hole", "Pi-hole Releases": "גרסאות Pi-hole",
+    "Number of enabled groups": "מספר הקבוצות הפעילות", "Number of defined clients": "מספר המכשירים המוגדרים",
+    "Number of enabled deny rules (domains and regex)": "מספר חוקי החסימה הפעילים",
+    "Number of enabled allow rules (domains and regex)": "מספר חוקי ההיתר הפעילים",
+    "Number of subscribed and enabled lists": "מספר הרשימות הפעילות",
+
+    // ---- dashboard
+    "Total Queries": "סה\"כ שאילתות", "Queries Blocked": "שאילתות שנחסמו", "Percentage Blocked": "אחוז חסימה",
+    "Domains on Lists": "דומיינים ברשימות", "active clients": "מכשירים פעילים", "List blocked queries": "הצג שאילתות חסומות",
+    "List all queries": "הצג את כל השאילתות", "Manage lists": "ניהול רשימות", "Total number of queries": "מספר השאילתות הכולל",
+    "Total number of domains subscribed by your Pi-hole": "מספר הדומיינים ברשימות החסימה",
+    "Total queries": "סה\"כ שאילתות", "Client activity": "פעילות מכשירים", "Query Types": "סוגי שאילתות",
+    "Upstream servers": "שרתי DNS חיצוניים", "Top Permitted Domains": "האתרים המותרים המובילים",
+    "Top Blocked Domains": "האתרים החסומים המובילים", "Top Clients (total)": "המכשירים המובילים (סה\"כ)",
+    "Top Clients (blocked only)": "המכשירים המובילים (חסימות)", "Domain": "דומיין", "Hits": "פניות",
+    "Frequency": "תדירות", "Client": "מכשיר", "Requests": "בקשות", "Reset zoom": "איפוס זום",
+    "Recent Queries": "שאילתות אחרונות", "Loading...": "טוען...", "Lists updated": "הרשימות עודכנו",
+    "Lists were never updated": "הרשימות מעולם לא עודכנו", "Queries per minute": "שאילתות לדקה",
+    "Queries per second": "שאילתות לשנייה", "Blocked DNS Queries": "שאילתות חסומות", "Cached DNS Queries": "שאילתות מהמטמון",
+    "Forwarded DNS Queries": "שאילתות שהועברו", "Other DNS Queries": "שאילתות אחרות", "Top Clients over Time": "מכשירים לאורך זמן",
+    "Toggle visibility": "הצג/הסתר", "Permitted": "מותר", "Blocked": "חסום", "Other": "אחר", "Total": "סה\"כ",
+    "DNS Server failure detected, log in to see Pi-hole diagnosis messages": "זוהתה תקלה בשרת ה-DNS, התחבר כדי לראות את הודעות האבחון",
+    "Statistics": "סטטיסטיקה",
+
+    // ---- query log
+    "Time": "זמן", "Type": "סוג", "Reply": "תשובה", "Action": "פעולה", "Actions": "פעולות",
+    "Live": "חי", "Live update": "עדכון חי", "Autoscroll:": "גלילה אוטומטית:", "Advanced filtering": "סינון מתקדם",
+    "Query on-disk data. This is": "חיפוש בנתונים השמורים בדיסק. זה", "a lot": "הרבה",
+    "Click on a query log item to obtain additional information for this query.": "לחץ על שורה ביומן כדי לראות פרטים נוספים על השאילתה.",
+    "Blocked (gravity)": "חסום (רשימה)", "Blocked (regex)": "חסום (Regex)", "Blocked (exact)": "חסום (חוק מדויק)",
+    "Blocked (gravity, CNAME)": "חסום (רשימה, CNAME)", "Blocked (regex denied, CNAME)": "חסום (Regex, CNAME)",
+    "Blocked (exact denied, CNAME)": "חסום (חוק מדויק, CNAME)", "Blocked (external, IP)": "חסום (חיצוני, IP)",
+    "Blocked (external, NULL)": "חסום (חיצוני, NULL)", "Blocked (external, NXRA)": "חסום (חיצוני, NXRA)",
+    "Served from cache": "נענה מהמטמון", "Served by cache optimizer": "נענה ממטמון משופר",
+    "Already forwarded, awaiting reply": "הועבר, ממתין לתשובה", "Retried": "נשלח שוב", "Retried (ignored)": "נשלח שוב (התעלמות)",
+    "Add to allowed domains": "הוסף לאתרים המותרים", "Add to denied domains": "הוסף לאתרים החסומים",
+    "Allow": "התר", "Deny": "חסום", "Query type": "סוג שאילתה", "Upstream server": "שרת חיצוני",
+    "Further details": "פרטים נוספים", "Query reply time": "זמן תגובה", "Target": "יעד", "Target Domain": "דומיין יעד",
+
+    // ---- groups / clients / domains / lists
+    "Add a new group": "הוספת קבוצה חדשה", "List of groups": "רשימת הקבוצות", "Name": "שם", "Name:": "שם:",
+    "Group name": "שם הקבוצה", "Group comment (optional)": "הערה לקבוצה (לא חובה)", "Comment": "הערה", "Comment:": "הערה:",
+    "Enabled": "פעיל", "Disabled": "מושבת", "Add": "הוסף", "Delete": "מחק", "Delete Selected": "מחק מסומנים",
+    "Select All": "סמן הכל", "Deselect All": "בטל סימון", "Save": "שמור", "Edit": "ערוך", "Cancel": "ביטול",
+    "Close": "סגור", "Submit": "שלח", "Refresh": "רענן", "Search": "חיפוש", "Search:": "חיפוש:", "Show": "הצג",
+    "entries": "רשומות", "Previous": "הקודם", "Next": "הבא", "First": "ראשון", "Last": "אחרון",
+    "No data available in table": "אין נתונים להצגה", "No matching records found": "לא נמצאו תוצאות",
+    "Processing...": "מעבד...", "Reset sorting": "איפוס מיון", "All": "הכל",
+    "Add a new client": "הוספת מכשיר חדש", "List of configured clients": "רשימת המכשירים המוגדרים",
+    "Client description (optional)": "תיאור המכשיר (לא חובה)", "Group assignment": "שיוך לקבוצות", "Group assignment:": "שיוך לקבוצות:",
+    "Select client...": "בחר מכשיר...", "Select...": "בחר...", "Client group management": "ניהול קבוצות מכשירים",
+    "Known clients:": "מכשירים מוכרים:", "Client (by IP)*": "מכשיר (לפי IP)*", "Client (by name)*": "מכשיר (לפי שם)*",
+    "Add a new domain or regex filter": "הוספת דומיין או מסנן Regex", "List of domains": "רשימת הדומיינים",
+    "Domain management": "ניהול דומיינים", "Domain:": "דומיין:", "Domain*": "דומיין*", "Domain/RegEx": "דומיין/Regex",
+    "Domain to be added": "הדומיין להוספה", "RegEx to be added": "ה-Regex להוספה", "RegEx filter": "מסנן Regex",
+    "Regular Expression:": "ביטוי רגולרי:", "Description (optional)": "תיאור (לא חובה)", "Description:": "תיאור:",
+    "Add domain as wildcard": "הוסף כולל תת-דומיינים", "Add to allowed domains ": "הוסף לאתרים המותרים",
+    "Add allowlist": "הוסף להיתר", "Add blocklist": "הוסף לחסימה", "Allowlist": "רשימת היתר", "Denylist": "רשימת חסימה",
+    "Exact allow": "היתר מדויק", "Exact deny": "חסימה מדויקת", "Regex allow": "היתר Regex", "Regex deny": "חסימת Regex",
+    "Allowed: ": "מותר: ", "Denied: ": "חסום: ",
+    "The domain or regex filter will be automatically assigned to the Default Group.": "הדומיין או המסנן ישויכו אוטומטית לקבוצת ברירת המחדל.",
+    "Check this box if you want to involve all subdomains. The entered domain will be converted to a RegEx filter while adding.": "סמן כדי לכלול גם את כל תתי-הדומיינים. הדומיין יומר למסנן Regex.",
+    "Add a new subscribed list": "הוספת רשימה חדשה", "Subscribed lists": "רשימות מנויות",
+    "Subscribed lists group management": "ניהול קבוצות של רשימות", "List description (optional)": "תיאור הרשימה (לא חובה)",
+    "Address": "כתובת", "Address:": "כתובת:", "URL": "כתובת", "List Status:": "מצב הרשימה:", "List Type:": "סוג הרשימה:",
+    "This is a blocklist": "זו רשימת חסימה", "This is an allowlist": "זו רשימת היתר", "Health": "תקינות",
+    "List download was successful": "הורדת הרשימה הצליחה", "List is disabled and not checked": "הרשימה מושבתת ולא נבדקת",
+    "List unavailable, Pi-hole used a local copy": "הרשימה לא זמינה, נעשה שימוש בעותק מקומי",
+    "List unchanged upstream, Pi-hole used a local copy": "הרשימה לא השתנתה, נעשה שימוש בעותק מקומי",
+    "List was not downloaded so far": "הרשימה עוד לא הורדה",
+    "(The status icon turns gray when the list is disabled.)": "(סמל המצב מאפיר כשהרשימה מושבתת.)",
+    "Click on the icons (first and second columns) to get additional information about your lists. The icons correspond to the health of the list.": "לחץ על הסמלים (בעמודות הראשונות) לפרטים נוספים על הרשימות. הסמלים מציינים את תקינות הרשימה.",
+    "Please run": "יש להריץ", "or update your gravity list": "או לעדכן את רשימות החסימה", "after modifying your lists.": "אחרי שינוי הרשימות.",
+    "Hint:": "טיפ:", "Hints:": "טיפים:", "Note:": "הערה:", "Warning:": "אזהרה:", "Important:": "חשוב:", "Important": "חשוב",
+    "Group names can have spaces if entered in quotes. e.g \"My New Group\"": "שמות קבוצות יכולים להכיל רווחים אם הם בתוך מרכאות",
+    "Multiple groups can be added by separating each group name with a space or comma": "אפשר להוסיף כמה קבוצות בבת אחת, מופרדות ברווח או בפסיק",
+    "Confirmation required": "נדרש אישור", "Yes": "כן", "No": "לא", "No, go back": "לא, חזרה",
+    "Successfully added ": "נוסף בהצלחה ", "Successfully deleted ": "נמחק בהצלחה ", "Error while adding new domain": "שגיאה בהוספת דומיין",
+    "Error while adding new client": "שגיאה בהוספת מכשיר", "Error while adding new group": "שגיאה בהוספת קבוצה",
+    "Adding domain(s)...": "מוסיף דומיינים...", "Adding client(s)...": "מוסיף מכשירים...", "Adding group(s)...": "מוסיף קבוצות...",
+    "Editing domain...": "עורך דומיין...", "Editing client...": "עורך מכשיר...", "Editing group...": "עורך קבוצה...",
+    "Please specify at least one domain": "יש לציין לפחות דומיין אחד", "Please specify a group name": "יש לציין שם קבוצה",
+    "Please specify a client IP or MAC address": "יש לציין IP או כתובת MAC", "Invalid domain": "דומיין לא תקין", "Invalid URL": "כתובת לא תקינה",
+    "Already present": "כבר קיים", "The item is already present": "הפריט כבר קיים", "Added from Query Log": "נוסף מיומן השאילתות",
+
+    // ---- search / gravity
+    "Find Domains In Lists": "חיפוש דומיין ברשימות", "Domain to look for (example.com or sub.example.com)": "האתר לחיפוש (example.com או sub.example.com)",
+    "Use partial matching": "התאמה חלקית", "Maximum number of results to be returned:": "מספר תוצאות מקסימלי:",
+    "Update Gravity (list of blocked domains)": "עדכון רשימות החסימה", "Update": "עדכן",
+    "Updating... this may take a while.": "מעדכן... זה עלול לקחת זמן.", "Please do not navigate away from or close this page.": "נא לא לסגור את הדף או לעבור לדף אחר.",
+    "Success!": "הצלחה!", "Done.": "הסתיים.",
+
+    // ---- network
+    "Network overview": "סקירת רשת", "IP address": "כתובת IP", "Hardware address": "כתובת חומרה (MAC)", "Interface": "ממשק",
+    "Hostname": "שם מארח", "First seen": "נראה לראשונה", "Last Query": "שאילתה אחרונה", "Number of queries": "מספר שאילתות",
+    "Uses Pi-hole": "משתמש ב-Pi-hole", "Device does not use Pi-hole": "המכשיר לא משתמש ב-Pi-hole",
+    "Background color: Last query from this device seen ...": "צבע רקע: השאילתה האחרונה מהמכשיר נראתה ...",
+    "just now": "הרגע", "24 hours ago": "לפני 24 שעות", "> 24 hours ago": "לפני יותר מ-24 שעות", "Never": "אף פעם",
+    "Flush network table": "ניקוי טבלת הרשת", "Yes, flush my network table": "כן, נקה את טבלת הרשת", "Mock MAC address": "כתובת MAC מדומה",
+    "Pi-hole interface overview": "סקירת ממשקי Pi-hole",
+
+    // ---- local DNS
+    "Local DNS records": "רשומות DNS מקומיות", "Local CNAME records": "רשומות CNAME מקומיות",
+    "List of local DNS records": "רשימת רשומות DNS מקומיות", "List of local CNAME records": "רשימת רשומות CNAME מקומיות",
+    "Adding/removing local DNS records will flush the cache but does not require a restart of the DNS server.": "הוספה או מחיקה של רשומות DNS תנקה את המטמון אך לא דורשת הפעלה מחדש של שרת ה-DNS.",
+    "Adding/removing local CNAME records will restart the DNS server.": "הוספה או מחיקה של רשומות CNAME תפעיל מחדש את שרת ה-DNS.",
+    "Save the new entry": "שמור את הרשומה",
+
+    // ---- settings: system
+    "System Information": "מידע מערכת", "Uptime:": "זמן פעילות:", "Kernel:": "קרנל:", "CPU:": "מעבד:", "RAM:": "זיכרון:",
+    "Swap:": "Swap:", "FTL:": "FTL:", "PID": "PID", "Restart DNS resolver": "הפעל מחדש את שרת ה-DNS",
+    "Flush logs (last 24 hours)": "ניקוי יומנים (24 שעות אחרונות)", "Yes, flush logs": "כן, נקה יומנים",
+    "Yes, restart DNS server": "כן, הפעל מחדש", "Advanced Settings": "הגדרות מתקדמות", "Advanced Settings:": "הגדרות מתקדמות:",
+    "Basic": "בסיסי", "Expert": "מומחה", "Expert level setting": "הגדרה למומחים", "Save & Apply": "שמור והחל",
+    "Pi-hole is currently applying your changes...": "Pi-hole מחיל את השינויים...", "Successfully saved and applied settings": "ההגדרות נשמרו והוחלו",
+    "Error while applying settings": "שגיאה בהחלת ההגדרות", "Undo changes": "בטל שינויים", "Confirm changes": "אשר שינויים",
+    "Setting requires FTL restart on change": "שינוי ההגדרה דורש הפעלה מחדש של FTL", "Original values restored": "הערכים המקוריים שוחזרו",
+    "System uptime: ": "זמן פעילות: ", "Total memory: ": "זיכרון כולל: ", "CPU usage: ": "שימוש במעבד: ", "Render time: ": "זמן טעינה: ",
+    "Potentially dangerous options": "אפשרויות שעלולות להיות מסוכנות",
+    "The machine uptime. For containers, this will match the host uptime": "זמן הפעילות של המכונה",
+
+    // ---- settings: DNS
+    "Upstream DNS Servers": "שרתי DNS חיצוניים", "Custom DNS servers": "שרתי DNS מותאמים", "Advanced DNS settings": "הגדרות DNS מתקדמות",
+    "Interface settings": "הגדרות ממשק", "Conditional forwarding": "העברה מותנית", "Rate-limiting": "הגבלת קצב",
+    "Use DNSSEC": "השתמש ב-DNSSEC", "Never forward non-FQDN queries": "אל תעביר שאילתות ללא שם דומיין מלא",
+    "Never forward reverse lookups for private IP ranges": "אל תעביר חיפושים הפוכים של כתובות פרטיות",
+    "Allow only local requests": "אפשר רק בקשות מקומיות", "Respond only on interface": "ענה רק בממשק", "Bind only to interface": "האזן רק לממשק",
+    "Permit all origins": "אפשר את כל המקורות", "Make sure your Pi-hole is properly firewalled!": "ודא שה-Pi-hole מוגן בחומת אש!",
+    "Recommended setting": "הגדרה מומלצת", "Block clients making more than": "חסום מכשירים ששולחים יותר מ-", "queries within": "שאילתות בתוך",
+    "seconds.": "שניות.", "Enter upstream DNS servers, one per line": "הזן שרתי DNS, אחד בכל שורה",
+    "Enter reverse DNS servers, one per line": "הזן שרתי Reverse DNS, אחד בכל שורה",
+    "Local network range using": "טווח הרשת המקומית בפורמט", "IP address of your DHCP server (or router)": "כתובת שרת ה-DHCP (או הראוטר)",
+    "Local domain name (optional)": "שם דומיין מקומי (לא חובה)", "Expand hostnames": "הרחב שמות מארחים",
+
+    // ---- settings: DHCP
+    "DHCP Settings": "הגדרות DHCP", "DHCP server enabled": "שרת DHCP פעיל", "Range of IP addresses to hand out": "טווח כתובות לחלוקה",
+    "Start": "התחלה", "End": "סוף", "Router (gateway) IP address": "כתובת הראוטר (שער)", "Netmask": "מסכת רשת",
+    "Advanced DHCP Settings": "הגדרות DHCP מתקדמות", "DHCP lease time": "זמן חכירה", "Lease time": "זמן חכירה",
+    "Currently active DHCP leases": "חכירות DHCP פעילות", "Static DHCP configuration": "הגדרות DHCP קבועות",
+    "Expiration": "תפוגה", "Ignore unknown DHCP clients": "התעלם ממכשירי DHCP לא מוכרים",
+    "Make sure your router's DHCP server is disabled when using the Pi-hole DHCP server!": "ודא ששרת ה-DHCP של הראוטר כבוי כשמשתמשים ב-DHCP של Pi-hole!",
+    "Enable additional IPv6 support (SLAAC + RA)": "הפעל תמיכה נוספת ב-IPv6 (SLAAC + RA)",
+    "Enable DHCPv4 rapid commit (fast address assignment)": "הפעל הקצאת כתובות מהירה (DHCPv4 rapid commit)",
+    "Advertise DNS server multiple times": "פרסם את שרת ה-DNS כמה פעמים",
+
+    // ---- settings: privacy
+    "Query Logging": "רישום שאילתות", "Log DNS queries and replies": "רשום שאילתות ותשובות DNS",
+    "Query Anonymization (\"Privacy Level\")": "אנונימיות שאילתות (\"רמת פרטיות\")", "Show everything and record everything": "הצג ורשום הכל",
+    "Gives maximum amount of statistics": "נותן את המקסימום סטטיסטיקה", "Privacy-related database settings": "הגדרות פרטיות של מסד הנתונים",
+    "Maximum number of days to keep queries in the database": "מספר ימים מקסימלי לשמירת שאילתות",
+    "Exclusions": "החרגות", "Domains to be excluded from Top Domain Lists and Query Log": "דומיינים שלא יוצגו ברשימות המובילים וביומן",
+    "Clients to be excluded from Top Client Lists and Query Log": "מכשירים שלא יוצגו ברשימות המובילים וביומן",
+    "Enter regex domains, one per line": "הזן Regex של דומיינים, אחד בכל שורה", "Enter regex clients, one per line": "הזן Regex של מכשירים, אחד בכל שורה",
+    "Your long-term history database": "מסד הנתונים של ההיסטוריה",
+
+    // ---- settings: web / API
+    "Theme settings": "הגדרות ערכת עיצוב", "Theme:": "ערכת עיצוב:", "Use the boxed layout": "השתמש בפריסה ממורכזת",
+    "Configure app password": "הגדרת סיסמת אפליקציה", "Configure application password": "הגדרת סיסמת אפליקציה",
+    "Enable new app password": "הפעל סיסמת אפליקציה חדשה", "Remove currently set app password": "הסר את סיסמת האפליקציה",
+    "Application password already configured": "סיסמת אפליקציה כבר מוגדרת", "Your new app password is:": "סיסמת האפליקציה החדשה:",
+    "Replace app password": "החלף סיסמת אפליקציה", "Yes, replace password": "כן, החלף סיסמה",
+    "Enable two-factor authentication": "הפעל אימות דו-שלבי", "Enable 2FA": "הפעל אימות דו-שלבי", "Disable 2FA": "בטל אימות דו-שלבי",
+    "Currently active sessions": "התחברויות פעילות", "No active sessions found.": "אין התחברויות פעילות.", "Valid": "בתוקף",
+    "Valid until": "בתוקף עד", "User Agent": "דפדפן", "Session ID used internally by our Pi-hole": "מזהה ההתחברות",
+    "Permit destructive actions via API": "אפשר פעולות הרסניות דרך ה-API", "Prettify API output for human-readability": "פרמט את פלט ה-API לקריאה",
+    "Show permitted domain entries": "הצג אתרים מותרים", "Show blocked domain entries": "הצג אתרים חסומים",
+    "This will show all permitted domain entries in the query log.": "יוצגו כל האתרים המותרים ביומן השאילתות.",
+    "This will show all blocked domain entries in the query log.": "יוצגו כל האתרים החסומים ביומן השאילתות.",
+    "Session is end-to-end encrypted (TLS/SSL)": "ההתחברות מוצפנת מקצה לקצה", "Session is NOT end-to-end encrypted (TLS/SSL)": "ההתחברות אינה מוצפנת",
+
+    // ---- teleporter
+    "Export": "ייצוא", "Import": "ייבוא", "Export your Pi-hole's configuration": "ייצוא ההגדרות של Pi-hole",
+    "Import previously exported configuration": "ייבוא הגדרות שיוצאו בעבר", "Select what to import": "בחר מה לייבא",
+    "File input": "בחירת קובץ", "Importing Pi-hole teleporter file...": "מייבא קובץ גיבוי...",
+    "Configuration": "הגדרות",
+
+    // ---- messages / diagnosis / logs
+    "Message": "הודעה", "No issues found.": "לא נמצאו בעיות.", "Deleting message...": "מוחק הודעה...",
+    "Successfully deleted message": "ההודעה נמחקה", "On this page, you can see messages from your Pi-hole concerning possible issues.": "כאן מוצגות הודעות מה-Pi-hole על בעיות אפשריות.",
+
+    // ---- login / errors
+    "Password": "סיסמה", "Log in (uses cookie)": "התחברות", "Forgot password?": "שכחת סיסמה?",
+    "Wrong 2FA token": "קוד אימות שגוי", "TOTP verification code": "קוד אימות", "Verify that cookies are allowed": "ודא שעוגיות מאופשרות",
+    "Show password as plain text. Warning: this will display your password on the screen.": "הצג סיסמה",
+    "Oops! Page not found.": "אופס! הדף לא נמצא.", "Oops! Access denied.": "אופס! אין גישה.",
+    "We could not find the page you were looking for.": "לא מצאנו את הדף שחיפשת.",
+    "You don't have permission to access this URL.": "אין לך הרשאה לגשת לכתובת הזו.",
+    "Timeout or Network Connection Error!": "תם הזמן או שגיאת חיבור!", "Connection refused": "החיבור נדחה",
+    "The server took too long to send the data.": "השרת לקח יותר מדי זמן לשלוח נתונים.",
+    "JavaScript Is Disabled": "JavaScript מושבת", "JavaScript is required for the site to function.": "האתר דורש JavaScript.",
+    "Error": "שגיאה", "Warning": "אזהרה", "Canceled": "בוטל", "Paused": "מושהה", "None": "ללא", "Valid ": "בתוקף ",
+    "Secs": "שניות", "Mins": "דקות", "Hours": "שעות", "Today": "היום", "Yesterday": "אתמול",
+    "Last 7 Days": "7 הימים האחרונים", "Last 30 Days": "30 הימים האחרונים", "This Month": "החודש", "Last Month": "החודש הקודם",
+    "This Year": "השנה", "All Time": "כל הזמן", "Last Hour": "השעה האחרונה", "Custom Range": "טווח מותאם", "Apply": "החל",
+    "Custom disable timeout": "זמן השבתה מותאם",
+    "Consider upgrading to": "מומלץ לעבור ל-", "(end-to-end encryption)": "(הצפנה מקצה לקצה)",
+    "if you found this useful.": "אם זה עזר לך.", "Did you mean to go to": "התכוונת לעבור אל", "instead?": "?",
+    "Session is still valid (neither expired nor closed)": "ההתחברות עדיין בתוקף", "Hostname:": "שם מארח:",
+    "Kill Switch & NAC": "ניתוק מכשירים", "Enabled:": "פעיל:", "Disabled:": "מושבת:", "Server IP": "כתובת השרת"
+  };
+
+  // Patterns for text that contains numbers or names
+  window.PP_HE_PATTERNS = [
+    [/^Showing ([\d,]+) to ([\d,]+) of ([\d,]+) entries$/, "מציג $1 עד $2 מתוך $3 רשומות"],
+    [/^Showing 0 to 0 of 0 entries$/, "אין רשומות"],
+    [/^\(filtered from ([\d,]+) total entries\)$/, "(מסונן מתוך $1 רשומות)"],
+    [/^Forwarded to (.+)$/, "הועבר אל $1"],
+    [/^Forwarded, reply from (.+)$/, "הועבר, תשובה מ-$1"],
+    [/^Blocking enabled \(?(.*)\)?$/, "החסימה פעילה $1"],
+    [/^Enable Blocking \((.+)\)$/, "הפעלת חסימה ($1)"],
+    [/^Lists updated (.+) ago$/, "הרשימות עודכנו לפני $1"],
+    [/^([\d,]+) active clients$/, "$1 מכשירים פעילים"],
+    [/^Load:\s*(.+)$/, "עומס: $1"],
+    [/^Memory usage:\s*(.+)$/, "שימוש בזיכרון: $1"],
+    [/^Temp:\s*(.+)$/, "טמפרטורה: $1"],
+    [/^Queries from (.+) to (.+)$/, "שאילתות מ-$1 עד $2"],
+    [/^Show (\d+) entries$/, "הצג $1 רשומות"],
+    [/^([\d,]+) rows? selected$/, "$1 נבחרו"]
+  ];
+})();

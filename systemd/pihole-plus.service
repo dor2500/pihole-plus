@@ -1,0 +1,12 @@
+[Unit]
+Description=Pi-hole Plus backend (AI assistant, devices, server health)
+After=network-online.target pihole-FTL.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/pihole-plus/backend/pihole_plus.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

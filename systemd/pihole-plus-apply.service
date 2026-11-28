@@ -1,0 +1,6 @@
+[Unit]
+Description=Re-apply Pi-hole Plus to the Pi-hole web interface
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pihole-plus/apply.sh

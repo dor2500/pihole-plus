@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-apply Pi-hole Plus when a Pi-hole update replaces the web files
+
+[Path]
+PathChanged=/var/www/html/admin/scripts/lua/header.lp
+Unit=pihole-plus-apply.service
+
+[Install]
+WantedBy=multi-user.target
