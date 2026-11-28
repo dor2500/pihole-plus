@@ -184,7 +184,44 @@
     mo.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
   }
 
-  if (!loggedIn) return; // login / error pages: translation + theme only
+  // ------------------------------------------------------------------ biometric login (passkeys)
+  const b2u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const u2b = (s) => { s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); };
+  const waSupported = () => !!(window.PublicKeyCredential && window.isSecureContext && navigator.credentials) && !/^[\d.]+$|^\[/.test(location.hostname);
+  async function waHook(stage, data) {
+    const url = WEBHOME + "login?ppwa=" + stage + "&lang=" + (HE ? "he" : "en") + "&d=" + encodeURIComponent(JSON.stringify(data)) + "&_=" + Date.now();
+    const txt = await (await fetch(url, { credentials: "same-origin", cache: "no-store" })).text();
+    const m = txt.match(/<!--PPWA-->([\s\S]*?)<!--\/PPWA-->/);
+    if (!m) throw new Error(T("השרת לא ענה", "No answer from the server"));
+    const j = JSON.parse(m[1]);
+    if (j.error) throw new Error(j.error);
+    return j;
+  }
+  async function initBioLogin() {
+    const form = $("#loginform");
+    if (!form || !waSupported()) return;
+    let opts;
+    try { opts = await waHook("begin", { rp: location.hostname, origin: location.origin }); } catch (e) { return; }
+    if (!opts || opts.none) return;
+    const btn = el(`<button type="button" class="pp-bio-btn pp-no-tr"><i class="fa-solid fa-fingerprint"></i> ${T("כניסה עם זיהוי פנים / טביעת אצבע", "Sign in with Face ID / fingerprint")}</button>`);
+    form.appendChild(btn);
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const o = await waHook("begin", { rp: location.hostname, origin: location.origin });
+        const pk = o.publicKey;
+        const cred = await navigator.credentials.get({ publicKey: { ...pk, challenge: u2b(pk.challenge), allowCredentials: pk.allowCredentials.map((c) => ({ ...c, id: u2b(c.id) })) } });
+        const r = await waHook("finish", { id: b2u(cred.rawId), clientDataJSON: b2u(cred.response.clientDataJSON),
+          authenticatorData: b2u(cred.response.authenticatorData), signature: b2u(cred.response.signature) });
+        document.cookie = `sid=${r.sid}; path=/; SameSite=Strict; Secure`;
+        location.href = WEBHOME;
+      } catch (e) {
+        btn.disabled = false;
+        if (e.name !== "NotAllowedError") toast(e.message, "err");
+      }
+    });
+  }
+  if (!loggedIn) { initBioLogin(); return; } // login / error pages: translation + theme (+ biometric button)
 
   // ------------------------------------------------------------------ navigation additions
   const TOOLS = [
@@ -316,7 +353,7 @@
   function openBell(anchor) {
     store.set(seenKey, String(Math.floor(Date.now() / 1000)));
     const badge = $("#pp-nav .pp-dotcount"); if (badge) badge.hidden = true;
-    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt" };
+    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt", internet: "fa-wifi", device: "fa-circle-plus" };
     const items = lastEvents.length ? lastEvents.slice(0, 12).map((e) => ({ html: `<div class="pp-event"><i class="fa-solid ${icon[e.kind] || "fa-circle-info"} ${e.ok ? "" : "pp-err"}"></i><span>${esc(e.msg)}<small>${ago(e.t)}</small></span></div>` }))
       : [{ html: `<div class="pp-event pp-muted">${T("אין התראות עדיין. כאן יופיעו תיקונים אוטומטיים ואירועי זמן שינה.", "No notifications yet. Self-repairs and bedtime events show up here.")}</div>` }];
     openMenu(anchor, [{ html: `<div class="pp-menu-title">${T("התראות", "Notifications")}</div>` }, ...items], "pp-menu-wide");
@@ -338,6 +375,7 @@
       { icon: "fa-pause", label: T("השהה חסימה ל-5 דקות", "Pause blocking for 5 minutes"), kind: T("פעולה", "Action"), run: () => api("action", { action: "pause_blocking", minutes: 5 }).then(() => toast(T("החסימה מושהית", "Blocking paused"), "ok")) },
       { icon: "fa-play", label: T("הפעל חסימה", "Resume blocking"), kind: T("פעולה", "Action"), run: () => api("action", { action: "resume_blocking" }).then(() => toast(T("החסימה פעילה", "Blocking on"), "ok")) },
       { icon: "fa-power-off", label: T("הפעלה מחדש וכיבוי…", "Restart & power…"), kind: T("פעולה", "Action"), run: () => openMenu($('#pp-nav [data-act="power"]'), powerItems()) },
+      { icon: "fa-shield-halved", label: T("ציון אבטחה", "Security score"), kind: T("כלי", "Tool"), run: () => api("security").then(openSecurity) },
       { icon: "fa-circle-half-stroke", label: T("החלף מצב בהיר/כהה", "Toggle light/dark"), kind: T("תצוגה", "View"), run: toggleTheme },
       { icon: "fa-language", label: T("Switch to English", "עבור לעברית"), kind: T("תצוגה", "View"), run: () => { store.set("pp_lang", HE ? "en" : "he"); location.reload(); } },
     ];
@@ -442,6 +480,105 @@
     };
     hero.querySelector(".pp-insight-refresh").addEventListener("click", () => loadInsight(true));
     loadInsight(false);
+    injectCards(content);
+  }
+
+  // ------------------------------------------------------------------ dashboard cards: internet, security, live
+  function sparkline(vals, w, h) {
+    const v = vals.filter((x) => x != null);
+    if (v.length < 2) return "";
+    const max = Math.max(...v) * 1.15 || 1, step = w / (vals.length - 1);
+    let d = "", started = false;
+    vals.forEach((x, i) => {
+      if (x == null) { started = false; return; }
+      const px = (i * step).toFixed(1), py = (h - (x / max) * h).toFixed(1);
+      d += (started ? "L" : "M") + px + " " + py + " "; started = true;
+    });
+    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" class="pp-spark" aria-hidden="true"><path d="${d}" /></svg>`;
+  }
+  function injectCards(content) {
+    if ($("#pp-cards")) return;
+    const row = el(`<div id="pp-cards" class="pp-no-tr">
+      <div class="pp-card pp-net"><div class="pp-card-head"><span><i class="fa-solid fa-wifi"></i> ${T("אינטרנט", "Internet")}</span><span class="pp-status pp-st-idle" data-st>…</span></div>
+        <div class="pp-net-nums"><div><b data-ping>–</b><small>${T("פינג (ms)", "ping (ms)")}</small></div><div><b data-dns>–</b><small>${T("DNS (ms)", "DNS (ms)")}</small></div><div><b data-up>–</b><small>${T("זמינות שעה", "uptime 1h")}</small></div></div>
+        <div data-spark></div></div>
+      <button class="pp-card pp-sec" type="button"><div class="pp-card-head"><span><i class="fa-solid fa-shield-halved"></i> ${T("ציון אבטחה", "Security score")}</span><i class="fa-solid fa-chevron-${HE ? "left" : "right"} pp-muted"></i></div>
+        <div class="pp-sec-body"><div class="pp-ring pp-ring-lg" data-ring style="--p:0"><span data-score>–</span></div><ul data-tips><li class="pp-muted">${T("בודק…", "Checking…")}</li></ul></div></button>
+      <div class="pp-card pp-live"><div class="pp-card-head"><span><span class="pp-live-dot"></span> ${T("פעילות חיה", "Live activity")}</span><button class="pp-icon-btn pp-btn-xs" data-pause title="${T("השהה", "Pause")}"><i class="fa-solid fa-pause"></i></button></div>
+        <ul class="pp-live-list" data-live><li class="pp-muted">${T("טוען…", "Loading…")}</li></ul></div>
+    </div>`);
+    const statRow = [...content.children].find((x) => x.classList && x.classList.contains("row") && x.querySelector(".small-box"));
+    if (statRow) statRow.after(row); else content.appendChild(row);
+    // internet
+    async function loadNet() {
+      try {
+        const n = await api("net_status");
+        const up = n.now.up;
+        const st = row.querySelector("[data-st]");
+        st.className = "pp-status " + (up ? "pp-st-good" : "pp-st-bad");
+        st.textContent = up ? T("מחובר", "Online") : T("אין אינטרנט", "Offline");
+        row.querySelector("[data-ping]").textContent = n.now.ping != null ? Math.round(n.now.ping) : "–";
+        row.querySelector("[data-dns]").textContent = n.now.dns != null ? n.now.dns : "–";
+        row.querySelector("[data-up]").textContent = n.uptime_pct + "%";
+        row.querySelector("[data-spark]").innerHTML = sparkline(n.samples.map((x) => x.ping), 300, 46);
+      } catch (e) { row.querySelector("[data-st]").textContent = "?"; }
+    }
+    // security
+    async function loadSec() {
+      try {
+        const s = await api("security");
+        const ring = row.querySelector("[data-ring]");
+        ring.style.setProperty("--p", s.score);
+        ring.closest(".pp-sec").classList.toggle("pp-warn", s.score < 80);
+        ring.closest(".pp-sec").classList.toggle("pp-bad", s.score < 55);
+        row.querySelector("[data-score]").textContent = s.score;
+        const missing = s.items.filter((i) => !i.ok);
+        row.querySelector("[data-tips]").innerHTML = missing.length
+          ? missing.slice(0, 3).map((i) => `<li><i class="fa-solid fa-circle-exclamation"></i> ${esc(i.tip)}</li>`).join("")
+          : `<li><i class="fa-solid fa-circle-check pp-ok"></i> ${T("הכל מוגן כמו שצריך", "Everything is well protected")}</li>`;
+        row.querySelector(".pp-sec")._data = s;
+      } catch (e) { /* ignore */ }
+    }
+    row.querySelector(".pp-sec").addEventListener("click", () => openSecurity(row.querySelector(".pp-sec")._data));
+    // live feed straight from the Pi-hole API (same login)
+    const apiUrl = (body.dataset.apiurl || "/api").replace(/\/$/, "");
+    const BLOCKED = /GRAVITY|REGEX|DENYLIST|BLOCKED|SPECIAL/;
+    let paused = false, lastId = 0;
+    const liveList = row.querySelector("[data-live]");
+    async function loadLive() {
+      if (paused || document.hidden) return;
+      try {
+        const r = await fetch(apiUrl + "/queries?length=8&_=" + Date.now(), { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() } });
+        const j = await r.json();
+        const qs = (j.queries || []).slice(0, 8);
+        liveList.innerHTML = qs.map((qq) => {
+          const blocked = BLOCKED.test(qq.status || "");
+          const cached = /CACHE/.test(qq.status || "");
+          const who = (qq.client && (qq.client.name || qq.client.ip)) || "";
+          const fresh = qq.id > lastId && lastId ? " pp-new" : "";
+          return `<li class="${blocked ? "pp-blk" : ""}${fresh}"><i class="fa-solid ${blocked ? "fa-ban" : cached ? "fa-bolt" : "fa-check"}"></i><span class="pp-ltr" dir="ltr">${esc(qq.domain)}</span><small>${esc(who.replace(/\.lan$/, ""))}</small></li>`;
+        }).join("") || `<li class="pp-muted">${T("אין פעילות", "No activity")}</li>`;
+        if (qs[0]) lastId = Math.max(lastId, qs[0].id);
+      } catch (e) { /* ignore */ }
+    }
+    row.querySelector("[data-pause]").addEventListener("click", (e) => {
+      paused = !paused;
+      e.currentTarget.innerHTML = `<i class="fa-solid ${paused ? "fa-play" : "fa-pause"}"></i>`;
+      row.querySelector(".pp-live-dot").classList.toggle("off", paused);
+      if (!paused) loadLive();
+    });
+    loadNet(); loadSec(); loadLive();
+    setInterval(loadNet, 60000);
+    setInterval(loadSec, 300000);
+    setInterval(loadLive, 4000);
+  }
+  function openSecurity(s) {
+    const c = el(`<div class="pp-security pp-no-tr"><div class="pp-sec-top"><div class="pp-ring pp-ring-lg" style="--p:${s ? s.score : 0}"><span>${s ? s.score : "–"}</span></div>
+      <div><h4>${T("ציון אבטחה", "Security score")}</h4><p class="pp-muted">${T("כמה הרשת והשרת מוגנים. כל סעיף שחסר מוריד נקודות.", "How well the network and server are protected. Each missing item costs points.")}</p></div></div>
+      <div class="pp-checks">${s ? s.items.map((i) => `<div class="pp-chk pp-lv-${i.ok ? "ok" : "warn"}"><i class="fa-solid ${i.ok ? "fa-circle-check" : "fa-triangle-exclamation"}"></i><span>${esc(i.label)}${i.ok ? "" : `<small class="pp-muted"> · ${esc(i.tip)}</small>`}</span><b class="pp-muted pp-small">${i.got}/${i.pts}</b></div>`).join("") : ""}</div>
+      <div class="pp-row-end pp-gap"><button class="pp-btn pp-btn-ghost" data-ai><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("איך משפרים את הציון?", "How do I improve it?")}</button></div></div>`);
+    openPanel("security", T("ציון אבטחה", "Security score"), "fa-shield-halved", c);
+    c.querySelector("[data-ai]").addEventListener("click", () => { closePanel(); setTimeout(() => askAI(T("איך אני משפר את ציון האבטחה של הרשת? תן צעדים פשוטים.", "How can I improve my network security score? Give simple steps.")), 280); });
   }
 
   // ------------------------------------------------------------------ AI chat
@@ -628,21 +765,22 @@
       res.innerHTML = '<div class="pp-skeleton"></div><div class="pp-skeleton short"></div>';
       try {
         const r = await api("check_domain", { domain: d });
-        const V = { blocked: ["pp-bad", "fa-ban", T("חסום", "Blocked")], allowed: ["pp-good", "fa-circle-check", T("מותר במפורש", "Explicitly allowed")], clean: ["pp-good", "fa-circle-check", T("לא חסום", "Not blocked")] }[r.verdict];
+        const V = { blocked: ["pp-bad", "fa-ban", T("חסום", "Blocked")], blocked_some: ["pp-warnv", "fa-user-lock", T("חסום רק לחלק מהמכשירים", "Blocked for some devices only")],
+          allowed: ["pp-good", "fa-circle-check", T("מותר במפורש", "Explicitly allowed")], clean: ["pp-good", "fa-circle-check", T("לא חסום", "Not blocked")] }[r.verdict];
         let h = `<div class="pp-verdict ${V[0]}"><i class="fa-solid ${V[1]}"></i><div><b dir="ltr">${esc(r.domain)}</b><span>${V[2]}</span></div></div>`;
+        if (r.categories && r.categories.length) h += `<div class="pp-cat-row">${r.categories.map((c) => `<span class="pp-cat-chip"><i class="fa-solid fa-tag"></i> ${esc(c.label)}</span>`).join("")}</div>`;
+        if (r.summary) h += `<p class="pp-summary">${isolate(esc(r.summary))}</p>`;
         const blockLists = r.lists.filter((l) => l.type === "block" && l.enabled);
         const rules = r.rules.filter((x) => x.enabled);
-        if (blockLists.length || rules.length) {
-          h += `<h5>${T("הסיבות", "Reasons")}</h5><ul class="pp-reasons">`;
+        if (r.verdict !== "clean" && (blockLists.length || rules.length)) {
+          h += `<h5>${T("פרטים", "Details")}</h5><ul class="pp-reasons">`;
           for (const l of blockLists) h += `<li><i class="fa-solid fa-list"></i> <b>${esc(friendlyList(l.address))}</b> <span class="pp-muted pp-ltr" dir="ltr">${esc((l.address || "").replace(/^https?:\/\//, "").slice(0, 70))}</span></li>`;
           for (const x of rules) h += `<li><i class="fa-solid ${x.type === "allow" ? "fa-check" : "fa-hand"}"></i> ${x.type === "allow" ? T("חוק היתר", "Allow rule") : T("חוק חסימה", "Block rule")} (${x.kind === "regex" ? "Regex" : T("מדויק", "exact")}): <code dir="ltr">${esc(x.domain)}</code> ${x.comment ? `<span class="pp-muted">${esc(x.comment)}</span>` : ""}</li>`;
           h += "</ul>";
-        } else if (r.verdict === "clean") {
-          h += `<p class="pp-muted">${T("Pi-hole לא חוסם את האתר הזה. אם הוא לא עובד, הבעיה כנראה באתר עצמו, בחיבור או בדפדפן.", "Pi-hole doesn't block this site. If it fails, the issue is elsewhere.")}</p>`;
         }
         h += '<div class="pp-row-end pp-gap">';
-        if (r.verdict === "blocked") h += `<button class="pp-btn pp-btn-primary" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח את האתר", "Allow site")}</button>`;
-        if (r.verdict !== "blocked") h += `<button class="pp-btn pp-btn-danger" data-do="deny"><i class="fa-solid fa-ban"></i> ${T("חסום את האתר", "Block site")}</button>`;
+        if (r.verdict === "blocked" || r.verdict === "blocked_some") h +=`<button class="pp-btn pp-btn-primary" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח את האתר", "Allow site")}</button>`;
+        if (r.verdict === "clean" || r.verdict === "allowed") h += `<button class="pp-btn pp-btn-danger" data-do="deny"><i class="fa-solid fa-ban"></i> ${T("חסום את האתר", "Block site")}</button>`;
         h += `<button class="pp-btn pp-btn-ghost" data-do="ai"><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("שאל את ה-AI", "Ask AI")}</button></div>`;
         res.innerHTML = h;
         res.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", async () => {
@@ -694,9 +832,10 @@
         const online = Date.now() / 1000 - d.last < 600;
         const card = el(`<div class="pp-dev ${d.blocked ? "pp-dev-blocked" : ""}">
           <div class="pp-dev-top"><span class="pp-dev-icon"><i class="fa-solid ${devIcon(d)}"></i></span>
-          <div class="pp-dev-id"><b>${esc(d.name || d.vendor || T("מכשיר לא מזוהה", "Unknown device"))} <button class="pp-rename" title="${T("תן שם למכשיר", "Rename")}" aria-label="${T("תן שם למכשיר", "Rename")}"><i class="fa-solid fa-pen"></i></button></b><span dir="ltr">${esc(d.ip)}</span></div>
+          <div class="pp-dev-id"><b>${esc(d.name || d.vendor || T("מכשיר לא מזוהה", "Unknown device"))} <button class="pp-rename" title="${T("תן שם למכשיר", "Rename")}" aria-label="${T("תן שם למכשיר", "Rename")}"><i class="fa-solid fa-pen"></i></button>${d.first && Date.now() / 1000 - d.first < 86400 ? ` <span class="pp-new-badge">${T("חדש", "New")}</span>` : ""}</b><span dir="ltr">${esc(d.ip)}</span></div>
           <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
           <div class="pp-dev-meta"><span dir="ltr">${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
+          ${d.focus ? `<div class="pp-sched-chip on pp-focus-chip"><i class="fa-solid fa-book-open"></i> ${T("מצב שיעורים עד", "Homework mode until")} <span dir="ltr">${new Date(d.focus.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span> · ${esc(catText(d.focus.cats))}</div>` : ""}
           ${schedOf(d) ? `<div class="pp-sched-chip ${schedOf(d).active ? "on" : ""}"><i class="fa-solid fa-moon"></i> ${T("זמן שינה", "Bedtime")} <span dir="ltr">${esc(schedOf(d).start)}–${esc(schedOf(d).end)}</span> · ${esc(daysText(schedOf(d).days))}${schedOf(d).active ? " · " + T("פעיל עכשיו", "on now") : ""}</div>` : ""}
           <div class="pp-dev-actions"></div><div class="pp-sched-edit"></div></div>`);
         card.querySelector(".pp-rename").addEventListener("click", () => {
@@ -727,6 +866,15 @@
             });
             acts.appendChild(b);
           }
+        }
+        if (!d.blocked) {
+          const fb = el(`<button class="pp-btn ${d.focus ? "pp-btn-primary" : "pp-btn-ghost"} pp-btn-sm"><i class="fa-solid fa-book-open"></i> ${d.focus ? T("סיים שיעורים", "End homework") : T("מצב שיעורים", "Homework mode")}</button>`);
+          fb.addEventListener("click", async () => {
+            if (d.focus) return act({ action: "_focus_stop", ip: d.ip }, T("מצב שיעורים הסתיים", "Homework mode ended"));
+            const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) { ed.innerHTML = ""; return; }
+            ed.appendChild(focusForm(d));
+          });
+          acts.appendChild(fb);
         }
         const sb = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-moon"></i> ${schedOf(d) ? T("ערוך זמן שינה", "Edit bedtime") : T("זמן שינה", "Bedtime")}</button>`);
         sb.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(schedForm(d)); });
@@ -765,8 +913,31 @@
       if (del) del.addEventListener("click", async () => { try { scheds = (await api("schedule_delete", { id: schedOf(d).id })).schedules; toast(T("נמחק", "Deleted"), "ok"); load(); } catch (e) { toast(e.message, "err"); } });
       return f;
     }
+    // ---- homework mode: block social / video / games for a while
+    const CATS = [["social", "fa-comments", T("רשתות חברתיות", "Social media")], ["video", "fa-play", T("וידאו", "Video")], ["games", "fa-gamepad", T("משחקים", "Games")]];
+    const catText = (cats) => (cats || []).map((c) => (CATS.find((x) => x[0] === c) || [0, 0, c])[2]).join(", ");
+    function focusForm(d) {
+      const f = el(`<div class="pp-sched-form">
+        <p class="pp-muted pp-small">${T("חוסם רק את מה שמסיח את הדעת. כל השאר (חיפוש, אתרי לימוד, וואטסאפ) ממשיך לעבוד.", "Blocks only the distractions. Everything else (search, school sites, messaging) keeps working.")}</p>
+        <div class="pp-days pp-cats">${CATS.map(([k, ic, lab]) => `<button type="button" class="on" data-c="${k}"><i class="fa-solid ${ic}"></i> ${lab}</button>`).join("")}</div>
+        <div class="pp-row-end">${[[30, T("30 דק'", "30m")], [60, T("שעה", "1h")], [120, T("שעתיים", "2h")]].map(([m, l]) => `<button class="pp-btn pp-btn-primary pp-btn-sm" data-m="${m}">${l}</button>`).join("")}</div></div>`);
+      f.querySelectorAll("[data-c]").forEach((b) => b.addEventListener("click", () => b.classList.toggle("on")));
+      f.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
+        const cats = [...f.querySelectorAll("[data-c].on")].map((x) => x.dataset.c);
+        if (!cats.length) return toast(T("בחר לפחות קטגוריה אחת", "Pick at least one category"), "err");
+        act({ action: "_focus_start", ip: d.ip, minutes: +b.dataset.m, cats, name: d.name || d.vendor }, T("מצב שיעורים הופעל 📚", "Homework mode on 📚"));
+      }));
+      return f;
+    }
     let scheds = [];
-    async function act(a, msg) { try { await api("action", a); toast(msg, "ok"); load(); } catch (err) { toast(err.message, "err"); } }
+    async function act(a, msg) {
+      try {
+        if (a.action === "_focus_start") await api("focus_start", a);
+        else if (a.action === "_focus_stop") await api("focus_stop", a);
+        else await api("action", a);
+        toast(msg, "ok"); load();
+      } catch (err) { toast(err.message, "err"); }
+    }
     async function load() {
       try {
         const [dv, sc] = await Promise.all([api("devices"), api("schedules").catch(() => ({ schedules: [] }))]);
@@ -895,6 +1066,7 @@
         <div class="pp-maint-row"><div><b>${T("ערכת צבעים", "Theme")}</b></div><div class="pp-seg" data-seg="theme"><button data-v="dark">${T("כהה", "Dark")}</button><button data-v="light">${T("בהיר", "Light")}</button></div></div>
       </section>
       <section><h5>${T("עוזר AI", "AI assistant")}</h5><div class="pp-ai-status pp-muted">${T("טוען...", "Loading...")}</div></section>
+      <section><h5>${T("כניסה עם זיהוי פנים / טביעת אצבע", "Face ID / fingerprint login")}</h5><div class="pp-bio-set pp-muted">${T("טוען...", "Loading...")}</div></section>
       <section><h5>${T("אודות", "About")}</h5><p class="pp-muted pp-small">${T("Pi-hole Plus מוסיף ל-Pi-hole תרגום לעברית, עיצוב חדש, עוזר AI, ניהול מכשירים ובריאות שרת. הוא מתקין את עצמו מחדש אוטומטית אחרי עדכוני Pi-hole.", "Pi-hole Plus adds Hebrew, a new design, an AI assistant, device control and server health to Pi-hole, and re-applies itself after Pi-hole updates.")}</p></section>
     </div>`);
     openPanel("settings", T("הגדרות Pi-hole Plus", "Pi-hole Plus settings"), "fa-sliders", c);
@@ -945,6 +1117,60 @@
       } catch (e) { st.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; }
     }
     showAI();
+    showBio(c.querySelector(".pp-bio-set"));
+  }
+
+  async function showBio(box) {
+    let st;
+    try { st = await api("wa_status", { rp: location.hostname }); } catch (e) { box.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; return; }
+    const keys = st.keys.filter((k) => k.rp === location.hostname);
+    const list = keys.map((k) => `<div class="pp-maint-row"><div><b><i class="fa-solid fa-fingerprint"></i> ${esc(k.name)}</b><span class="pp-muted pp-small">${T("נוסף", "added")} ${ago(k.created)}${k.last_used ? " · " + T("כניסה אחרונה", "last login") + " " + ago(k.last_used) : ""}</span></div><button class="pp-btn pp-btn-danger pp-btn-sm" data-del="${esc(k.id)}">${T("הסר", "Remove")}</button></div>`).join("");
+    if (!st.available) { box.innerHTML = `<p>${T("חסרה בשרת ספריית ההצפנה python3-cryptography.", "The server is missing python3-cryptography.")}</p>`; return; }
+    if (waSupported()) {
+      box.innerHTML = `<p class="pp-small">${T("נכנסים בלי סיסמה: הטלפון מאמת אותך עם זיהוי פנים או טביעת אצבע. הסיסמה לא נשמרת בשום מקום.", "Log in without a password: your phone verifies you with Face ID or a fingerprint. No password is stored anywhere.")}</p>${list}
+        <div class="pp-row"><input class="pp-input" data-n maxlength="40" value="${esc(defaultDeviceName())}" aria-label="${T("שם המכשיר", "Device name")}"><button class="pp-btn pp-btn-primary" data-add><i class="fa-solid fa-fingerprint"></i> ${T("הוסף את המכשיר הזה", "Add this device")}</button></div>`;
+      box.querySelector("[data-add]").addEventListener("click", async (e) => {
+        e.target.disabled = true;
+        try {
+          const o = (await api("wa_reg_begin", { rp: location.hostname, origin: location.origin })).publicKey;
+          const cred = await navigator.credentials.create({ publicKey: { ...o, challenge: u2b(o.challenge), user: { ...o.user, id: u2b(o.user.id) },
+            excludeCredentials: (o.excludeCredentials || []).map((x) => ({ ...x, id: u2b(x.id) })) } });
+          await api("wa_reg_finish", { name: box.querySelector("[data-n]").value, clientDataJSON: b2u(cred.response.clientDataJSON), attestationObject: b2u(cred.response.attestationObject) });
+          toast(T("נוסף ✓ מעכשיו אפשר להיכנס עם זיהוי פנים / טביעת אצבע", "Added ✓ You can now log in with Face ID / fingerprint"), "ok");
+          showBio(box);
+        } catch (err) { e.target.disabled = false; if (err.name !== "NotAllowedError") toast(err.message || String(err), "err"); }
+      });
+    } else {
+      const h = st.https || {};
+      let steps;
+      if (h.configured) steps = `<p>${T("HTTPS מוגדר. פתח את הממשק בכתובת המאובטחת ומשם הוסף את הטלפון:", "HTTPS is set up. Open the interface at the secure address and add your phone there:")}</p><p><a href="https://${esc(h.configured)}/admin/" dir="ltr">https://${esc(h.configured)}/admin/</a></p>`;
+      else if (!h.tailscale) steps = `<p>${T("הדרך הפשוטה: להתקין Tailscale (חינם) על השרת ועל הטלפון, ואז לחזור לכאן.", "The simple way: install Tailscale (free) on the server and the phone, then come back here.")}</p>`;
+      else if (!h.logged_in) steps = `<ol class="pp-steps"><li>${T("Tailscale מותקן בשרת אבל לא מחובר. התחבר:", "Tailscale is installed on the server but logged out. Log in:")} ${h.login_url ? `<a href="${esc(h.login_url)}" target="_blank" rel="noopener" dir="ltr">${T("קישור התחברות", "login link")}</a>` : `<code dir="ltr">sudo tailscale up</code>`}</li><li>${T("בלוח הבקרה של Tailscale, בדף DNS: הפעל MagicDNS ו-HTTPS Certificates", "In the Tailscale admin console, DNS page: enable MagicDNS and HTTPS Certificates")}</li><li>${T("חזור לכאן ולחץ \"הפעל HTTPS\"", "Come back here and press \"Enable HTTPS\"")}</li></ol>`;
+      else if (!h.cert_ready) steps = `<ol class="pp-steps"><li>${T("בלוח הבקרה של Tailscale, בדף DNS: הפעל MagicDNS ו-HTTPS Certificates", "In the Tailscale admin console, DNS page: enable MagicDNS and HTTPS Certificates")}</li><li>${T("חזור לכאן ולחץ \"הפעל HTTPS\"", "Come back here and press \"Enable HTTPS\"")}</li></ol>`;
+      else steps = `<p>${T("הכל מוכן. לחץ כדי להפעיל HTTPS עם תעודה אמיתית:", "Everything is ready. Press to enable HTTPS with a real certificate:")} <b dir="ltr">${esc(h.dns_name)}</b></p>`;
+      box.innerHTML = `<p class="pp-small">${T("הטלפון מאפשר כניסה ביומטרית רק בכתובת מאובטחת (HTTPS עם תעודה אמיתית ושם, לא כתובת IP). זו דרישת אבטחה של הדפדפנים.", "Phones allow biometric login only on a secure address (HTTPS with a real certificate and a name, not an IP). This is a browser security rule.")}</p>${steps}
+        ${h.tailscale && !h.configured ? `<div class="pp-row-end"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-recheck>${T("בדוק שוב", "Check again")}</button><button class="pp-btn pp-btn-primary pp-btn-sm" data-https ${h.cert_ready ? "" : "disabled"}>${T("הפעל HTTPS", "Enable HTTPS")}</button></div>` : ""}${list}`;
+      const rc = box.querySelector("[data-recheck]"); if (rc) rc.addEventListener("click", () => showBio(box));
+      const hb = box.querySelector("[data-https]");
+      if (hb) hb.addEventListener("click", async () => {
+        hb.disabled = true;
+        try { const r = await api("https_setup", {}); toast(T("HTTPS הופעל. עובר לכתובת המאובטחת…", "HTTPS enabled. Moving to the secure address…"), "ok"); setTimeout(() => { location.href = r.url; }, 4000); }
+        catch (e) { hb.disabled = false; toast(e.message, "err"); }
+      });
+    }
+    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+      if (!(await confirmBox(T("להסיר את המכשיר מכניסה ביומטרית?", "Remove this device from biometric login?"), "", T("הסר", "Remove"), true))) return;
+      await api("wa_delete", { id: b.dataset.del }); showBio(box);
+    }));
+  }
+  function defaultDeviceName() {
+    const ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return "iPhone";
+    if (/iPad/.test(ua)) return "iPad";
+    if (/Android/.test(ua)) return (ua.match(/Android[^;]*;\s*([^;)]+)/) || [0, "Android"])[1].trim().slice(0, 30);
+    if (/Mac/.test(ua)) return "Mac";
+    if (/Windows/.test(ua)) return "Windows";
+    return T("הטלפון שלי", "My phone");
   }
 
   // ------------------------------------------------------------------ boot

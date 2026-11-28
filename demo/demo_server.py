@@ -91,15 +91,22 @@ def plus_api(ep, body):
         for i, (name, vendor, last_ip, blocked, q) in enumerate(DEVICES):
             out.append({"ip": f"192.168.1.{last_ip}", "ips": [f"192.168.1.{last_ip}"], "name": DEVICES_HE[i] if he else name,
                         "mac": "02:00:00:00:00:%02x" % (i + 1), "vendor": vendor, "last": now - (i * 400 if i < 6 else 7200),
-                        "queries": q, "blocked": bool(blocked), "until": now + 1800 if blocked else 0})
+                        "queries": q, "blocked": bool(blocked), "until": now + 1800 if blocked else 0,
+                        "first": now - 3600 if i == 8 else now - 90 * 86400,
+                        "focus": {"until": now + 2700, "cats": ["social", "video", "games"]} if i == 4 else None})
         out.sort(key=lambda x: (not x["blocked"], -x["last"]))
         return {"devices": out}
     if ep == "check_domain":
         d = (body.get("domain") or "").lower().replace("https://", "").replace("http://", "").split("/")[0]
         if re.search(r"ad|track|doubleclick|metric|telemetry|analytics", d):
-            return {"domain": d, "verdict": "blocked", "rules": [], "lists": [
-                {"address": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "comment": "", "type": "block", "enabled": True, "id": 1, "match": d}]}
-        return {"domain": d, "verdict": "clean", "lists": [], "rules": []}
+            return {"domain": d, "verdict": "blocked", "rules": [],
+                    "categories": [{"key": "ads", "label": "פרסומות ומעקב" if he else "Ads & tracking"}],
+                    "summary": (f"{d} חסום. קטגוריה: פרסומות ומעקב. הסיבה: הוא מופיע ברשימת החסימה: StevenBlack/hosts." if he
+                                else f"{d} is blocked. Category: Ads & tracking. Reason: it is listed in the blocklist: StevenBlack/hosts."),
+                    "lists": [{"address": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "comment": "", "type": "block", "enabled": True, "id": 1}]}
+        return {"domain": d, "verdict": "clean", "lists": [], "rules": [], "categories": [],
+                "summary": (f"{d} לא חסום ע\"י Pi-hole. אם הוא לא נפתח, הבעיה כנראה באתר, בחיבור או בדפדפן." if he
+                            else f"{d} is NOT blocked by Pi-hole. If it doesn't open, the problem is likely the site, the connection or the browser.")}
     if ep in ("ai_config", "ai_config_set"):
         names = {"llm7": "LLM7 (ללא מפתח)", "pollinations": "Pollinations (ללא מפתח, איטי)", "gemini": "Google Gemini", "groq": "Groq",
                  "cerebras": "Cerebras", "mistral": "Mistral", "openrouter": "OpenRouter", "github": "GitHub Models",
@@ -135,6 +142,24 @@ def plus_api(ep, body):
             reason = "A temporary test to see if blocking is what stops the app"
         return {"reply": reply, "provider": "Google Gemini", "tools": ["check_domain", "recent_queries"],
                 "actions": [{"id": "a1", "action": "pause_blocking", "minutes": 5, "reason": reason}]}
+    if ep == "net_status":
+        import math
+        samples = [{"t": now - (59 - i) * 60, "ping": round(9 + 3 * math.sin(i / 5) + (6 if i in (17, 41) else 0), 1), "dns": 14, "up": True} for i in range(60)]
+        return {"now": samples[-1], "samples": samples, "uptime_pct": 100, "down_since": 0, "avg_ping": 9.6}
+    if ep == "security":
+        items = [("Blocking is on", "החסימה פעילה", 20, True, ""), ("Blocklists are fresh", "רשימות החסימה עדכניות", 10, True, ""),
+                 ("DNSSEC is on", "DNSSEC פעיל", 10, False, "Enable DNSSEC in DNS settings" if not he else "הפעל DNSSEC בהגדרות DNS"),
+                 ("The system is up to date", "המערכת מעודכנת", 15, False, "Install the 3 pending updates" if not he else "התקן 3 עדכונים ממתינים"),
+                 ("Fail2Ban guards against break-ins", "Fail2Ban מגן מניסיונות פריצה", 10, True, ""), ("Firewall is active", "חומת אש פעילה", 5, True, ""),
+                 ("SSH root login blocked", "התחברות root חסומה ב-SSH", 10, True, ""), ("No open problems", "אין תקלות פתוחות", 5, True, ""),
+                 ("Enough blocklists", "יש רשימות חסימה מספיקות", 10, True, ""), ("No reboot pending", "אין הפעלה מחדש ממתינה", 5, True, "")]
+        out = [{"pts": p, "got": p if ok else 0, "ok": ok, "label": h if he else e, "tip": tip} for e, h, p, ok, tip in items]
+        return {"score": round(sum(i["got"] for i in out) / sum(i["pts"] for i in out) * 100), "items": out}
+    if ep == "wa_status":
+        return {"available": True, "keys": [{"id": "k1", "name": "iPhone", "rp": "localhost", "created": now - 5 * 86400, "last_used": now - 3600}],
+                "https": {"tailscale": True, "logged_in": True, "cert_ready": True, "dns_name": "pihole.tail1234.ts.net", "configured": ""}}
+    if ep in ("focus_start", "focus_stop"):
+        return {"status": "ok"}
     if ep == "events":
         return {"events": [
             {"t": now - 900, "ok": True, "kind": "schedule", "msg": "זמן שינה: האינטרנט של הטאבלט של הילדים נותק (21:30–07:00)" if he else "Bedtime: internet cut for Kids tablet (21:30–07:00)"},

@@ -32,6 +32,9 @@ command -v python3 >/dev/null || die "python3 is required (apt install python3)"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || die "python3 3.8 or newer is required"
 command -v curl >/dev/null || die "curl is required (apt install curl)"
 command -v systemctl >/dev/null || die "systemd is required"
+# optional: needed only for Face ID / fingerprint login (passkey signature checks)
+python3 -c 'import cryptography' 2>/dev/null || { command -v apt-get >/dev/null && apt-get install -y -qq python3-cryptography >/dev/null 2>&1; } \
+  || echo "${c_dim}  note: python3-cryptography not installed; biometric login will be unavailable${c_off}"
 
 # ---- get the source: the folder this script is in, or a fresh download
 SRC_DIR=""

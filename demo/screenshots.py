@@ -19,15 +19,17 @@ ASK_EN = "Why does the TV keep calling ads.example-tv.com?"
 
 SHOTS = [
     # name, query, width, height, scale
-    ("dashboard-he", {"lang": "he"}, 1440, 900, 1),
+    ("dashboard-he", {"lang": "he"}, 1440, 1240, 1),
     ("ai-he", {"lang": "he", "open": "ai", "ask": ASK_HE}, 1440, 900, 1),
     ("devices-he", {"lang": "he", "open": "devices"}, 1440, 900, 1),
     ("health-he", {"lang": "he", "open": "health"}, 1440, 900, 1),
     ("check-he", {"lang": "he", "open": "check", "domain": "ads.example-tv.com"}, 1440, 900, 1),
-    ("dashboard-en-light", {"lang": "en", "theme": "light"}, 1440, 900, 1),
+    ("dashboard-en-light", {"lang": "en", "theme": "light"}, 1440, 1240, 1),
     ("ai-en", {"lang": "en", "open": "ai", "ask": ASK_EN}, 1440, 900, 1),
     ("health-en", {"lang": "en", "open": "health"}, 1440, 900, 1),
     ("devices-en", {"lang": "en", "open": "devices"}, 1440, 900, 1),
+    ("check-en", {"lang": "en", "open": "check", "domain": "ads.example-tv.com"}, 1440, 900, 1),
+    ("settings-en", {"lang": "en", "open": "settings"}, 1440, 900, 1),
     ("palette-en", {"lang": "en", "open": "palette", "ask": "block"}, 1440, 900, 1),
     ("power-en", {"lang": "en", "open": "power"}, 1440, 900, 1),
     # Phone screenshots: headless Chrome cannot lay out below ~500px, take them with device emulation

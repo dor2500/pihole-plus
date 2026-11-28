@@ -29,7 +29,7 @@ UPDATE_LOG = "/var/log/pihole-plus-update.log"
 FTL = "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # OpenAI-compatible chat endpoints. "keyless" providers work without any sign-up.
 PROVIDERS = {
@@ -463,8 +463,10 @@ def unblock_loop():
 
 def devices():
     data = ftl.call("GET", "/network/devices?max_devices=80&max_addresses=4")
-    st = load_state()["blocked"]
-    names = load_state().get("names", {})
+    full = load_state()
+    st = full["blocked"]
+    names = full.get("names", {})
+    focus = full.get("focus", {})
     out = []
     cutoff = time.time() - 30 * 86400
     for d in data.get("devices", []):
@@ -486,6 +488,9 @@ def devices():
             "last": int(last), "queries": d.get("numQueries", 0),
             "blocked": bool(blocked), "until": (blocked or {}).get("until", 0),
             "by_schedule": bool((blocked or {}).get("schedule")),
+            "first": d.get("firstSeen") or 0,
+            "focus": ({"until": focus[main["ip"]]["until"], "cats": focus[main["ip"]].get("cats", [])}
+                      if main["ip"] in focus else None),
         })
     out.sort(key=lambda x: (not x["blocked"], -x["last"]))
     return {"devices": out}
@@ -504,44 +509,208 @@ def clean_domain(d):
     return d
 
 
+BLOCKED_ANSWERS = {"0.0.0.0", "::"}
+
+# category of a blocklist / rule, from words in its URL or comment (first match wins)
+CATEGORY_RULES = [
+    ("phishing", ("phishing", "phish"), "פישינג (התחזות לגניבת סיסמאות)", "Phishing (fake sites that steal passwords)"),
+    ("scam", ("scam", "fraud"), "הונאות", "Scams & fraud"),
+    ("ransomware", ("ransomware",), "כופרה", "Ransomware"),
+    ("malware", ("malware", "malicious", "antimalware", "urlhaus", "threat", "tweedge"), "נוזקות ואתרים זדוניים", "Malware & malicious sites"),
+    ("crypto", ("crypto", "coin", "mining", "prigent"), "כריית מטבעות בדפדפן", "Crypto-mining"),
+    ("porn", ("porn", "adult", "nsfw"), "תוכן למבוגרים", "Adult content"),
+    ("gambling", ("gambling", "casino", "betting"), "הימורים", "Gambling"),
+    ("drugs", ("drugs",), "סמים", "Drugs"),
+    ("piracy", ("piracy",), "פיראטיות", "Piracy"),
+    ("smarttv", ("smarttv", "smart-tv", "smart_tv", "lg-tv", "lgtv", "/tv", "tv.txt"), "מעקב של טלוויזיות חכמות", "Smart-TV tracking"),
+    ("telemetry", ("telemetry", "spy", "windows"), "איסוף נתונים (טלמטריה)", "Telemetry (data collection)"),
+    ("ads", ("stevenblack", "ads", "adaway", "easylist", "adguard", "tracking", "analytics", "2o7", "adlist", "hosts"),
+     "פרסומות ומעקב", "Ads & tracking"),
+]
+
+
+def list_name(addr):
+    a = re.sub(r"^https?://", "", addr or "")
+    parts = a.split("/")
+    if parts[0] in ("raw.githubusercontent.com", "github.com") and len(parts) > 2:
+        return f"{parts[1]}/{parts[2]}"
+    if parts[0].endswith("github.io") and len(parts) > 1:
+        return parts[0].split(".")[0] + "/" + parts[-1].rsplit(".", 1)[0]
+    return parts[0] + ("/" + parts[-1] if len(parts) > 1 else "")
+
+
+def categorize(text):
+    t = (text or "").lower()
+    for key, words, he, en in CATEGORY_RULES:
+        if any(w in t for w in words):
+            return {"key": key, "label": L(he, en)}
+    return {"key": "general", "label": L("רשימת חסימה כללית", "General blocklist")}
+
+
+def _live_lookup(d):
+    """Ask Pi-hole for the domain the same way a device does. blocked=None means 'could not tell'."""
+    try:
+        r = subprocess.run(["dig", "+time=2", "+tries=1", "@127.0.0.1", d, "A"], capture_output=True, text=True, timeout=6)
+        answers = re.findall(r"\sIN\s+A\s+(\S+)", r.stdout)
+        status = (re.search(r"status: (\w+)", r.stdout) or [None, ""])[1]
+        if any(a in BLOCKED_ANSWERS for a in answers):
+            return {"blocked": True, "answer": answers[0], "status": status}
+        if answers:
+            return {"blocked": False, "answer": answers[0], "status": status}
+        return {"blocked": None, "answer": "", "status": status}
+    except Exception:
+        return {"blocked": None, "answer": "", "status": ""}
+
+
+def _group_names():
+    try:
+        return {g["id"]: g["name"] for g in all_groups()}
+    except Exception:
+        return {}
+
+
 def check_domain(domain):
+    """Is the domain really blocked right now, for whom, in which category and why."""
     d = clean_domain(domain)
+    gnames = _group_names()
+    internal = lambda c: (c or "").startswith("pihole-plus") or c == BLOCK_REGEX_COMMENT
+    # 1. what Pi-hole actually answers
+    live = _live_lookup(d)
+    try:
+        blk = ftl.call("GET", "/dns/blocking")
+        blocking_on = blk.get("blocking") == "enabled"
+    except Exception:
+        blocking_on = True
+    # 2. lists and rules that contain it (with the groups they apply to)
     res = ftl.call("GET", f"/search/{q(d)}?partial=false&N=20&debug=false").get("search", {})
+    all_lists = {l["id"]: l for l in ftl.call("GET", "/lists").get("lists", [])}
     lists = []
     for g in res.get("gravity", []):
-        lists.append({"address": g.get("address"), "comment": g.get("comment") or "",
-                      "type": g.get("type"), "enabled": g.get("enabled"), "id": g.get("id"),
-                      "match": g.get("domain")})
+        full = all_lists.get(g.get("id"), {})
+        addr = g.get("address") or full.get("address")
+        lists.append({"address": addr, "comment": g.get("comment") or full.get("comment") or "", "type": g.get("type"),
+                      "enabled": bool(g.get("enabled", full.get("enabled"))), "id": g.get("id"),
+                      "groups": [gnames.get(x, str(x)) for x in full.get("groups", [])],
+                      "category": categorize((addr or "") + " " + (full.get("comment") or ""))})
     rules = []
     for r in res.get("domains", []):
+        if internal(r.get("comment")):
+            continue
         rules.append({"domain": r.get("domain"), "type": r.get("type"), "kind": r.get("kind"),
-                      "comment": r.get("comment") or "", "enabled": r.get("enabled"), "id": r.get("id")})
-    # Regex rules are not always reported by search, test them here too.
+                      "comment": r.get("comment") or "", "enabled": r.get("enabled"),
+                      "groups": [gnames.get(x, str(x)) for x in r.get("groups", [])]})
     seen = {(r["domain"], r["type"]) for r in rules}
     for typ in ("deny", "allow"):
         try:
             for r in ftl.call("GET", f"/domains/{typ}/regex").get("domains", []):
-                if r.get("comment") == BLOCK_REGEX_COMMENT or (r["domain"], typ) in seen:
+                if internal(r.get("comment")) or (r["domain"], typ) in seen or not r.get("enabled"):
                     continue
                 try:
-                    if re.search(r["domain"], d):
-                        rules.append({"domain": r["domain"], "type": typ, "kind": "regex",
-                                      "comment": r.get("comment") or "", "enabled": r.get("enabled"),
-                                      "id": r.get("id")})
+                    hit = re.search(r["domain"], d)
                 except re.error:
-                    pass
+                    hit = None
+                if hit:
+                    rules.append({"domain": r["domain"], "type": typ, "kind": "regex", "comment": r.get("comment") or "",
+                                  "enabled": True, "groups": [gnames.get(x, str(x)) for x in r.get("groups", [])]})
         except Exception:
             pass
-    allow = any(r["type"] == "allow" and r["enabled"] for r in rules)
-    deny_rule = any(r["type"] == "deny" and r["enabled"] for r in rules)
-    in_lists = any(l["type"] == "block" and l["enabled"] for l in lists)
-    if allow:
-        verdict = "allowed"
-    elif deny_rule or in_lists:
+    # 3. what really happened to devices that asked for it recently
+    blocked_for, allowed_for, cname = set(), set(), False
+    try:
+        dev_names = {}
+        for dv in devices()["devices"]:  # names you gave devices beat bogus reverse-DNS names like "pi.hole"
+            for ip_ in dv["ips"]:
+                dev_names[ip_] = dv["name"] or dv["vendor"]
+    except Exception:
+        dev_names = {}
+    try:
+        rq = ftl.call("GET", "/queries?" + urllib.parse.urlencode({"domain": d, "length": 200}))
+        for x in rq.get("queries", []):
+            if x.get("domain") != d:
+                continue
+            cl = x.get("client") or {}
+            if cl.get("ip") in own_ips() or cl.get("ip") in ("127.0.0.1", "::1"):
+                continue
+            nm = cl.get("name") if cl.get("name") not in (None, "", "pi.hole") else ""
+            who = dev_names.get(cl.get("ip")) or nm or cl.get("ip") or "?"
+            if cl.get("ip") and who != cl.get("ip"):
+                who = f"{who} ({cl['ip']})"
+            if x.get("status") in BLOCKED_STATUSES:
+                blocked_for.add(who)
+                cname = cname or "CNAME" in (x.get("status") or "")
+            elif x.get("status") not in ("UNKNOWN", "RETRIED", "RETRIED_DNSSEC", "IN_PROGRESS"):
+                allowed_for.add(who)
+    except Exception:
+        pass
+    me = own_ips() | {"localhost", "pi.hole", "127.0.0.1", "::1", os.uname().nodename}
+    blocked_for -= me
+    allowed_for -= me
+    # 4. verdict from reality, not from the mere presence in a list
+    deny_on = [r for r in rules if r["type"] == "deny" and r["enabled"]]
+    allow_on = [r for r in rules if r["type"] == "allow" and r["enabled"]]
+    lists_on = [l for l in lists if l["type"] == "block" and l["enabled"]]
+    if live["blocked"] is True:
+        verdict = "blocked"
+    elif blocked_for and (live["blocked"] is False or not blocking_on):
+        verdict = "blocked_some"
+    elif live["blocked"] is None and (deny_on or lists_on) and not allow_on:
         verdict = "blocked"
     else:
-        verdict = "clean"
-    return {"domain": d, "verdict": verdict, "lists": lists, "rules": rules}
+        verdict = "clean" if not allow_on else "allowed"
+    # 5. category + human reason
+    cats, reasons_he, reasons_en = [], [], []
+    for l in lists_on:
+        if l["category"] not in cats:
+            cats.append(l["category"])
+    for r in deny_on:
+        c = {"key": "custom", "label": L("חוק חסימה שהוגדר ידנית", "A block rule set by hand")}
+        if r.get("comment") and r["comment"] != r["domain"]:
+            c = dict(c, label=c["label"] + f" ({r['comment']})")
+        if c not in cats:
+            cats.append(c)
+    if cname and not cats:
+        cats.append({"key": "cname", "label": L("הפניית CNAME לדומיין חסום", "A CNAME pointing to a blocked domain")})
+    if verdict == "blocked":
+        if lists_on:
+            names = ", ".join(sorted({list_name(l["address"]) for l in lists_on}))[:160]
+            reasons_he.append(f"הוא מופיע ברשימת החסימה: {names}")
+            reasons_en.append(f"it is listed in the blocklist: {names}")
+        for r in deny_on:
+            kind_he, kind_en = ("ביטוי רגולרי", "a regex rule") if r["kind"] == "regex" else ("חוק מדויק", "an exact rule")
+            reasons_he.append(f"יש {kind_he} שחוסם אותו: {r['domain']}")
+            reasons_en.append(f"{kind_en} blocks it: {r['domain']}")
+        if cname and not lists_on and not deny_on:
+            reasons_he.append("הכתובת מפנה (CNAME) לדומיין שחסום ברשימה")
+            reasons_en.append("its CNAME points to a domain that is on a blocklist")
+    elif verdict == "blocked_some":
+        reasons_he.append("חסום רק לחלק מהמכשירים: " + ", ".join(sorted(blocked_for))[:150])
+        reasons_en.append("blocked only for some devices: " + ", ".join(sorted(blocked_for))[:150])
+    else:
+        if lists or rules:
+            off = [l for l in lists if not l["enabled"]]
+            if allow_on:
+                reasons_he.append("יש חוק היתר שגובר על החסימה")
+                reasons_en.append("an allow rule overrides the block")
+            elif off:
+                reasons_he.append("הוא מופיע רק ברשימה כבויה")
+                reasons_en.append("it is only on a disabled list")
+            else:
+                reasons_he.append("הוא מופיע ברשימה או חוק שחלים רק על קבוצת מכשירים מסוימת")
+                reasons_en.append("it is only on a list/rule that applies to a specific device group")
+        if not blocking_on:
+            reasons_he.append("החסימה כבויה כרגע")
+            reasons_en.append("blocking is switched off right now")
+    summary = {
+        "blocked": L(f"{d} חסום. קטגוריה: {', '.join(c['label'] for c in cats) or 'לא ידועה'}. הסיבה: {'; '.join(reasons_he) or 'Pi-hole מחזיר עבורו 0.0.0.0'}.",
+                     f"{d} is blocked. Category: {', '.join(c['label'] for c in cats) or 'unknown'}. Reason: {'; '.join(reasons_en) or 'Pi-hole answers 0.0.0.0 for it'}."),
+        "blocked_some": L(f"{d} לא חסום לכולם. {'; '.join(reasons_he)}.", f"{d} is not blocked for everyone. {'; '.join(reasons_en)}."),
+        "allowed": L(f"{d} לא חסום: מותר במפורש. {'; '.join(reasons_he)}.", f"{d} is not blocked: it is explicitly allowed. {'; '.join(reasons_en)}."),
+        "clean": L(f"{d} לא חסום ע\"י Pi-hole" + (f" ({'; '.join(reasons_he)})" if reasons_he else "") + ". אם הוא לא נפתח, הבעיה כנראה באתר, בחיבור או בדפדפן.",
+                   f"{d} is NOT blocked by Pi-hole" + (f" ({'; '.join(reasons_en)})" if reasons_en else "") + ". If it doesn't open, the problem is likely the site, the connection or the browser."),
+    }[verdict]
+    return {"domain": d, "verdict": verdict, "summary": summary, "categories": cats if verdict in ("blocked", "blocked_some") else [],
+            "reasons": reasons_he if lang() == "he" else reasons_en, "live_answer": live["answer"], "blocking_on": blocking_on,
+            "blocked_for": sorted(blocked_for), "allowed_for": sorted(allowed_for)[:10], "lists": lists, "rules": rules}
 
 
 def add_domain_rule(domain, kind):
@@ -937,6 +1106,513 @@ def schedule_loop():
         time.sleep(30)
 
 
+# --------------------------------------------------------------------------- internet monitor
+_net = {"samples": [], "down_since": 0}
+
+
+def _ping(host):
+    try:
+        r = subprocess.run(["ping", "-c", "1", "-W", "2", host], capture_output=True, text=True, timeout=5)
+        m = re.search(r"time=([\d.]+)\s*ms", r.stdout)
+        return round(float(m.group(1)), 1) if m else None
+    except Exception:
+        return None
+
+
+def _dns_time(name):
+    """Resolution time through Pi-hole (ms), or None."""
+    try:
+        r = subprocess.run(["dig", "+time=2", "+tries=1", "@127.0.0.1", name], capture_output=True, text=True, timeout=6)
+        m = re.search(r"Query time:\s*(\d+)", r.stdout)
+        return int(m.group(1)) if m and "status: NOERROR" in r.stdout else None
+    except Exception:
+        return None
+
+
+def net_sample():
+    pings = [p for p in (_ping("1.1.1.1"), _ping("8.8.8.8")) if p is not None]
+    # a random sub-name forces a real upstream lookup instead of a cached answer
+    dns = _dns_time(f"pp{int(time.time()) % 100000}.example.com") or _dns_time("example.org")
+    s = {"t": int(time.time()), "ping": min(pings) if pings else None, "dns": dns, "up": bool(pings) or dns is not None}
+    _net["samples"] = (_net["samples"] + [s])[-90:]
+    if not s["up"] and not _net["down_since"]:
+        _net["down_since"] = s["t"]
+        af_log("האינטרנט נפל", "The internet connection is down", ok=False, kind="internet")
+    elif s["up"] and _net["down_since"]:
+        mins = max(1, round((s["t"] - _net["down_since"]) / 60))
+        _net["down_since"] = 0
+        af_log(f"האינטרנט חזר אחרי כ-{mins} דקות", f"The internet is back after about {mins} min", kind="internet")
+    return s
+
+
+def net_status():
+    if not _net["samples"]:
+        net_sample()
+    last = _net["samples"][-1]
+    ok = [x for x in _net["samples"] if x["up"]]
+    up_pct = round(len(ok) / len(_net["samples"]) * 100) if _net["samples"] else 100
+    return {"now": last, "samples": _net["samples"][-60:], "uptime_pct": up_pct, "down_since": _net["down_since"],
+            "avg_ping": round(sum(x["ping"] for x in ok if x["ping"]) / max(1, len([x for x in ok if x["ping"]])), 1) if ok else None}
+
+
+# --------------------------------------------------------------------------- new devices on the network
+def watch_new_devices():
+    try:
+        data = ftl.call("GET", "/network/devices?max_devices=200&max_addresses=2").get("devices", [])
+    except Exception:
+        return
+    macs = {}
+    for d in data:
+        mac = (d.get("hwaddr") or "").lower()
+        if not mac or mac.startswith("ip-") or mac == "00:00:00:00:00:00":
+            continue
+        ip = next((a["ip"] for a in d.get("ips", []) if a.get("ip") and "." in a["ip"]), "")
+        macs[mac] = (d.get("macVendor") or "", ip)
+    with state_lock:
+        st = load_state()
+        known = set(st.get("known_macs", []))
+        first = not known
+        new = [m for m in macs if m not in known]
+        st["known_macs"] = sorted(known | set(macs))
+        save_state(st)
+    if first:
+        return  # first run: remember what is there now, no alerts
+    for m in new[:5]:
+        vendor, ip = macs[m]
+        af_log(f"מכשיר חדש הצטרף לרשת: {vendor or 'לא מזוהה'} ({ip or m})",
+               f"New device joined the network: {vendor or 'unknown'} ({ip or m})", kind="device")
+
+
+def netmon_loop():
+    time.sleep(15)
+    n = 0
+    while True:
+        try:
+            net_sample()
+            if n % 5 == 0:
+                watch_new_devices()
+        except Exception as e:
+            log("netmon error:", e)
+        n += 1
+        time.sleep(60)
+
+
+# --------------------------------------------------------------------------- security score
+def security_score():
+    items = []
+
+    def add(pts, got, he, en, tip_he="", tip_en=""):
+        items.append({"pts": pts, "got": pts if got else 0, "ok": bool(got), "label": L(he, en),
+                      "tip": "" if got else L(tip_he, tip_en)})
+
+    try:
+        b = ftl.call("GET", "/dns/blocking").get("blocking")
+    except Exception:
+        b = None
+    add(20, b == "enabled", "החסימה פעילה", "Blocking is on", "הפעל את החסימה", "Turn blocking on")
+    try:
+        g = ftl.call("GET", "/stats/summary").get("gravity", {})
+        fresh = g.get("last_update") and time.time() - g["last_update"] < 8 * 86400
+        lists = (g.get("domains_being_blocked") or 0) > 50000
+    except Exception:
+        fresh = lists = False
+    add(10, fresh, "רשימות החסימה עדכניות", "Blocklists are fresh", "עדכן את רשימות החסימה", "Update the blocklists")
+    add(10, lists, "יש רשימות חסימה מספיקות", "Enough blocklists are subscribed", "הוסף רשימת חסימה מרכזית כמו StevenBlack", "Add a main list such as StevenBlack")
+    try:
+        dnssec = ftl.call("GET", "/config/dns/dnssec").get("config", {}).get("dns", {}).get("dnssec")
+    except Exception:
+        dnssec = None
+    add(10, dnssec is True, "DNSSEC פעיל (הגנה מזיוף תשובות)", "DNSSEC is on (protects against forged answers)",
+        "הפעל DNSSEC בהגדרות DNS", "Enable DNSSEC in DNS settings")
+    upd = _updates_cache.get("count")
+    add(15, upd == 0, "המערכת מעודכנת", "The system is up to date",
+        f"התקן {upd} עדכונים ממתינים", f"Install the {upd} pending updates")
+    add(5, not os.path.exists("/var/run/reboot-required"), "אין הפעלה מחדש ממתינה", "No reboot pending",
+        "הפעל מחדש כדי להשלים עדכונים", "Reboot to finish updates")
+    f2b = subprocess.run(["systemctl", "is-active", "--quiet", "fail2ban"]).returncode == 0
+    add(10, f2b, "Fail2Ban מגן מניסיונות פריצה", "Fail2Ban guards against break-in attempts",
+        "התקן והפעל Fail2Ban", "Install and enable Fail2Ban")
+    try:
+        cfg = open("/etc/ssh/sshd_config").read()
+        cfg += "".join(open(os.path.join("/etc/ssh/sshd_config.d", f)).read()
+                       for f in os.listdir("/etc/ssh/sshd_config.d") if f.endswith(".conf"))
+        root_ok = bool(re.search(r"(?mi)^\s*PermitRootLogin\s+(no|prohibit-password)", cfg)) or not re.search(r"(?mi)^\s*PermitRootLogin\s+yes", cfg)
+    except Exception:
+        root_ok = True
+    add(10, root_ok, "התחברות root עם סיסמה חסומה ב-SSH", "SSH root password login is blocked",
+        "הגדר PermitRootLogin no ב-SSH", "Set PermitRootLogin no for SSH")
+    fw = subprocess.run(["sh", "-c", "ufw status 2>/dev/null | grep -q 'Status: active' || nft list ruleset 2>/dev/null | grep -q 'hook input'"]).returncode == 0
+    add(5, fw, "חומת אש פעילה בשרת", "A firewall is active on the server", "הפעל חומת אש (ufw)", "Turn on a firewall (ufw)")
+    diag_bad = [c for c in _af["checks"] if c["level"] == "bad"]
+    add(5, not diag_bad, "אין תקלות פתוחות באבחון", "No open problems in diagnostics", "פתח את בריאות השרת ותקן", "Open Server health and fix")
+    score = sum(i["got"] for i in items)
+    total = sum(i["pts"] for i in items)
+    return {"score": round(score / total * 100), "items": items}
+
+
+# --------------------------------------------------------------------------- homework (focus) mode
+FOCUS_CATEGORIES = {
+    "social": [r"(^|\.)(facebook|fbcdn|instagram|cdninstagram|tiktok|tiktokcdn|tiktokv|snapchat|sc-cdn|twitter|twimg|x|reddit|redditmedia|threads|pinterest|discord|discordapp)\.(com|net|gg|media)$"],
+    "video": [r"(^|\.)(youtube|ytimg|googlevideo|youtube-nocookie|netflix|nflxvideo|twitch|twitchcdn|ttvnw|disneyplus|primevideo)\.(com|net|tv)$"],
+    "games": [r"(^|\.)(roblox|rbxcdn|epicgames|fortnite|unrealengine|steampowered|steamcommunity|steamcontent|minecraft|mojang|playstation|xboxlive|supercell|brawlstars|clashofclans)\.(com|net)$"],
+}
+
+
+def ensure_focus_groups():
+    groups = {g["name"]: g["id"] for g in all_groups()}
+    regs = ftl.call("GET", "/domains/deny/regex").get("domains", [])
+    ids = {}
+    for cat, patterns in FOCUS_CATEGORIES.items():
+        name = f"pihole-plus-focus-{cat}"
+        if name not in groups:
+            r = ftl.call("POST", "/groups", {"name": name, "enabled": True, "comment": f"Pi-hole Plus homework mode: {cat}"})
+            groups[name] = r["groups"][0]["id"]
+        gid = groups[name]
+        ids[cat] = gid
+        for pat in patterns:
+            mine = [d for d in regs if d["domain"] == pat]
+            if not mine:
+                ftl.call("POST", "/domains/deny/regex", {"domain": pat, "comment": f"pihole-plus focus {cat}", "groups": [gid], "enabled": True})
+            elif mine[0].get("groups") != [gid]:
+                ftl.call("PUT", "/domains/deny/regex/" + q(pat), {"comment": f"pihole-plus focus {cat}", "groups": [gid], "enabled": True})
+    return ids
+
+
+def focus_start(ip, minutes, cats, name=""):
+    if not IP_RE.match(ip or ""):
+        raise ApiError(L("כתובת IP לא תקינה", "Invalid IP address"))
+    cats = [c for c in (cats or []) if c in FOCUS_CATEGORIES] or ["social", "video", "games"]
+    minutes = max(5, min(int(minutes or 60), 600))
+    with state_lock:
+        st = load_state()
+        if ip in st.get("blocked", {}):
+            raise ApiError(L("המכשיר מנותק כרגע מהאינטרנט", "This device is cut off right now"))
+        ids = ensure_focus_groups()
+        existing = find_client(ip)
+        focus = st.setdefault("focus", {})
+        if ip not in focus:
+            focus[ip] = {"existed": existing is not None,
+                         "prev_groups": existing["groups"] if existing else None,
+                         "prev_comment": existing.get("comment") if existing else None}
+        base = [g for g in (focus[ip]["prev_groups"] or normal_default_groups()) if g not in ids.values()]
+        groups = base + [ids[c] for c in cats]
+        focus[ip].update(until=int(time.time() + minutes * 60), cats=cats, name=name)
+        comment = f"Pi-hole Plus: homework mode ({name})" if name else "Pi-hole Plus: homework mode"
+        if existing:
+            ftl.call("PUT", "/clients/" + q(ip), {"groups": groups, "comment": comment})
+        else:
+            ftl.call("POST", "/clients", {"client": ip, "groups": groups, "comment": comment})
+        save_state(st)
+    af_log(f"מצב שיעורים הופעל ל-{name or ip} ל-{minutes} דקות", f"Homework mode on for {name or ip} for {minutes} min", kind="action")
+    return {"status": "focus", "ip": ip, "until": st["focus"][ip]["until"]}
+
+
+def normal_default_groups():
+    return [0]
+
+
+def focus_stop(ip, auto=False):
+    with state_lock:
+        st = load_state()
+        info = st.get("focus", {}).pop(ip, None)
+        if not info:
+            save_state(st)
+            return {"status": "not_active"}
+        existing = find_client(ip)
+        if ip not in st.get("blocked", {}):
+            if info.get("existed") and existing:
+                ftl.call("PUT", "/clients/" + q(ip), {"groups": info.get("prev_groups") or [0], "comment": info.get("prev_comment") or ""})
+            elif existing:
+                ftl.call("DELETE", "/clients/" + q(ip))
+        save_state(st)
+    if auto:
+        af_log(f"מצב שיעורים הסתיים ל-{info.get('name') or ip}", f"Homework mode ended for {info.get('name') or ip}", kind="action")
+    return {"status": "stopped", "ip": ip}
+
+
+def focus_loop():
+    while True:
+        time.sleep(20)
+        try:
+            for ip, info in list(load_state().get("focus", {}).items()):
+                if info.get("until") and info["until"] <= time.time():
+                    focus_stop(ip, auto=True)
+        except Exception as e:
+            log("focus loop error:", e)
+
+
+# --------------------------------------------------------------------------- face ID / fingerprint login (WebAuthn passkeys)
+import base64
+import hashlib
+import secrets
+
+PASSKEY_FILE = f"{CONF_DIR}/passkeys.json"
+_wa_challenges = {}  # challenge -> {"kind", "rp", "origin", "exp"}
+_wa_lock = threading.Lock()
+HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s):
+    s = str(s)
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def cbor_decode(data, i=0):
+    """Minimal CBOR decoder for WebAuthn attestation objects and COSE keys. Returns (value, next_index)."""
+    ib = data[i]
+    major, info = ib >> 5, ib & 31
+    i += 1
+    if info < 24:
+        val = info
+    elif info == 24:
+        val, i = data[i], i + 1
+    elif info == 25:
+        val, i = int.from_bytes(data[i:i + 2], "big"), i + 2
+    elif info == 26:
+        val, i = int.from_bytes(data[i:i + 4], "big"), i + 4
+    elif info == 27:
+        val, i = int.from_bytes(data[i:i + 8], "big"), i + 8
+    else:
+        raise ValueError("unsupported CBOR length")
+    if major == 0:
+        return val, i
+    if major == 1:
+        return -1 - val, i
+    if major == 2:
+        return bytes(data[i:i + val]), i + val
+    if major == 3:
+        return bytes(data[i:i + val]).decode(), i + val
+    if major == 4:
+        out = []
+        for _ in range(val):
+            v, i = cbor_decode(data, i)
+            out.append(v)
+        return out, i
+    if major == 5:
+        out = {}
+        for _ in range(val):
+            k, i = cbor_decode(data, i)
+            v, i = cbor_decode(data, i)
+            out[k] = v
+        return out, i
+    if major == 7:
+        return {20: False, 21: True, 22: None}.get(info), i
+    raise ValueError("unsupported CBOR type")
+
+
+def _passkeys():
+    return read_json(PASSKEY_FILE, {"keys": []})
+
+
+def _save_passkeys(d):
+    write_json(PASSKEY_FILE, d)
+
+
+def _wa_new_challenge(kind, rp, origin):
+    if not HOST_RE.match(rp or "") or not str(origin).startswith("https://"):
+        raise ApiError(L("כניסה ביומטרית עובדת רק בכתובת HTTPS עם שם (לא IP)", "Biometric login only works on an HTTPS address with a name (not an IP)"))
+    host = origin[8:].split("/")[0].split(":")[0]
+    if host != rp and not host.endswith("." + rp):
+        raise ApiError("origin/rp mismatch")
+    ch = secrets.token_bytes(32)
+    with _wa_lock:
+        now = time.time()
+        for k in [k for k, v in _wa_challenges.items() if v["exp"] < now]:
+            _wa_challenges.pop(k, None)
+        _wa_challenges[b64u(ch)] = {"kind": kind, "rp": rp, "origin": origin, "exp": now + 180}
+    return b64u(ch)
+
+
+def _wa_take_challenge(client_data, kind):
+    cd = json.loads(client_data)
+    with _wa_lock:
+        ent = _wa_challenges.pop(cd.get("challenge", ""), None)
+    if not ent or ent["kind"] != kind or ent["exp"] < time.time():
+        raise ApiError(L("פג תוקף הבקשה, נסה שוב", "The request expired, try again"))
+    want_type = "webauthn.create" if kind == "reg" else "webauthn.get"
+    if cd.get("type") != want_type or cd.get("origin") != ent["origin"]:
+        raise ApiError(L("אימות נכשל", "Verification failed"))
+    return ent
+
+
+def _check_auth_data(auth_data, rp):
+    if auth_data[:32] != hashlib.sha256(rp.encode()).digest():
+        raise ApiError(L("אימות נכשל (דומיין)", "Verification failed (domain)"))
+    flags = auth_data[32]
+    if not flags & 0x01 or not flags & 0x04:  # user present + user verified (face / fingerprint / PIN)
+        raise ApiError(L("הטלפון לא אימת את זהותך", "The phone did not verify you"))
+    return flags, int.from_bytes(auth_data[33:37], "big")
+
+
+def wa_status(body):
+    rp = (body.get("rp") or "").lower()
+    keys = [k for k in _passkeys()["keys"] if not rp or k["rp"] == rp]
+    try:
+        import cryptography  # noqa: F401
+        crypto_ok = True
+    except Exception:
+        crypto_ok = False
+    return {"available": crypto_ok, "keys": [{"id": k["id"], "name": k["name"], "rp": k["rp"], "created": k["created"],
+                                              "last_used": k.get("last_used", 0)} for k in keys], "https": https_status()}
+
+
+def wa_reg_begin(body):
+    rp, origin = (body.get("rp") or "").lower(), body.get("origin") or ""
+    ch = _wa_new_challenge("reg", rp, origin)
+    existing = [{"type": "public-key", "id": k["id"]} for k in _passkeys()["keys"] if k["rp"] == rp]
+    return {"publicKey": {
+        "challenge": ch, "rp": {"id": rp, "name": "Pi-hole Plus"},
+        "user": {"id": b64u(b"pihole-admin"), "name": "admin", "displayName": "Pi-hole admin"},
+        "pubKeyCredParams": [{"type": "public-key", "alg": -7}, {"type": "public-key", "alg": -257}],
+        "authenticatorSelection": {"userVerification": "required", "residentKey": "preferred"},
+        "timeout": 120000, "attestation": "none", "excludeCredentials": existing}}
+
+
+def wa_reg_finish(body):
+    cdj = unb64u(body["clientDataJSON"])
+    ent = _wa_take_challenge(cdj, "reg")
+    att, _ = cbor_decode(unb64u(body["attestationObject"]))
+    ad = att["authData"]
+    flags, _count = _check_auth_data(ad, ent["rp"])
+    if not flags & 0x40:
+        raise ApiError("no credential data")
+    cred_len = int.from_bytes(ad[53:55], "big")
+    cred_id = ad[55:55 + cred_len]
+    cose, _ = cbor_decode(ad, 55 + cred_len)
+    if cose.get(3) not in (-7, -257):
+        raise ApiError(L("סוג מפתח לא נתמך", "Unsupported key type"))
+    store = _passkeys()
+    store["keys"].append({"id": b64u(cred_id), "rp": ent["rp"], "alg": cose[3],
+                          "key": {str(k): (b64u(v) if isinstance(v, bytes) else v) for k, v in cose.items()},
+                          "count": 0, "name": (body.get("name") or L("טלפון", "Phone"))[:40], "created": int(time.time())})
+    _save_passkeys(store)
+    af_log(f"נוסף מכשיר לכניסה ביומטרית: {body.get('name') or ''}", f"Biometric login added for: {body.get('name') or ''}", kind="power")
+    return wa_status({"rp": ent["rp"]})
+
+
+def wa_delete(body):
+    store = _passkeys()
+    store["keys"] = [k for k in store["keys"] if k["id"] != body.get("id")]
+    _save_passkeys(store)
+    return wa_status({})
+
+
+def wa_login_begin(body):
+    rp, origin = (body.get("rp") or "").lower(), body.get("origin") or ""
+    keys = [k for k in _passkeys()["keys"] if k["rp"] == rp]
+    if not keys:
+        return {"none": True}
+    ch = _wa_new_challenge("login", rp, origin)
+    return {"publicKey": {"challenge": ch, "rpId": rp, "timeout": 120000, "userVerification": "required",
+                          "allowCredentials": [{"type": "public-key", "id": k["id"]} for k in keys]}}
+
+
+def _verify_sig(k, data, sig):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+    key = {int(a): b for a, b in k["key"].items()}
+    if k["alg"] == -7:
+        pub = ec.EllipticCurvePublicNumbers(int.from_bytes(unb64u(key[-2]), "big"), int.from_bytes(unb64u(key[-3]), "big"),
+                                            ec.SECP256R1()).public_key()
+        pub.verify(sig, data, ec.ECDSA(hashes.SHA256()))
+    else:
+        pub = rsa.RSAPublicNumbers(int.from_bytes(unb64u(key[-2]), "big"), int.from_bytes(unb64u(key[-1]), "big")).public_key()
+        pub.verify(sig, data, padding.PKCS1v15(), hashes.SHA256())
+
+
+def wa_login_finish(body):
+    cdj = unb64u(body["clientDataJSON"])
+    ent = _wa_take_challenge(cdj, "login")
+    store = _passkeys()
+    k = next((x for x in store["keys"] if x["id"] == body.get("id") and x["rp"] == ent["rp"]), None)
+    if not k:
+        raise ApiError(L("המכשיר הזה לא רשום לכניסה ביומטרית", "This device is not registered for biometric login"))
+    ad = unb64u(body["authenticatorData"])
+    _flags, count = _check_auth_data(ad, ent["rp"])
+    try:
+        _verify_sig(k, ad + hashlib.sha256(cdj).digest(), unb64u(body["signature"]))
+    except Exception:
+        log("webauthn: bad signature for", k["name"])
+        raise ApiError(L("אימות נכשל", "Verification failed"))
+    if count and k.get("count") and count <= k["count"]:
+        raise ApiError(L("אימות נכשל (מונה)", "Verification failed (counter)"))
+    k["count"], k["last_used"] = count, int(time.time())
+    _save_passkeys(store)
+    with open("/etc/pihole/cli_pw", encoding="utf-8") as f:
+        pw = f.read().strip()
+    sess = ftl._raw("POST", "/auth", {"password": pw}, auth=False).get("session", {})
+    if not sess.get("sid"):
+        raise ApiError(L("Pi-hole לא יצר התחברות", "Pi-hole did not create a session"))
+    log("webauthn: login with", k["name"])
+    return {"ok": True, "sid": sess["sid"], "validity": sess.get("validity", 1800)}
+
+
+# --------------------------------------------------------------------------- HTTPS (needed for biometric login)
+def https_status():
+    out = {"tailscale": False, "logged_in": False, "dns_name": "", "cert_ready": False, "login_url": ""}
+    try:
+        r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=8)
+        if r.returncode in (0, 1) and r.stdout.strip().startswith("{"):
+            d = json.loads(r.stdout)
+            out["tailscale"] = True
+            out["logged_in"] = d.get("BackendState") == "Running"
+            out["login_url"] = d.get("AuthURL") or ""
+            out["dns_name"] = ((d.get("Self") or {}).get("DNSName") or "").rstrip(".")
+            out["cert_ready"] = bool(d.get("CertDomains"))
+    except Exception:
+        pass
+    out["configured"] = read_json(CONFIG_FILE, {}).get("https_domain", "")
+    return out
+
+
+def https_setup(body=None):
+    st = https_status()
+    if not st["tailscale"]:
+        raise ApiError(L("Tailscale לא מותקן בשרת", "Tailscale is not installed on the server"))
+    if not st["logged_in"]:
+        raise ApiError(L("Tailscale בשרת לא מחובר. התחבר קודם.", "Tailscale on the server is logged out. Log in first."))
+    if not st["cert_ready"] or not st["dns_name"]:
+        raise ApiError(L("ב-Tailscale צריך להפעיל MagicDNS ו-HTTPS Certificates (בדף DNS בלוח הבקרה של Tailscale)",
+                         "Enable MagicDNS and HTTPS Certificates in the Tailscale admin console (DNS page)"))
+    dom = st["dns_name"]
+    tmp_c, tmp_k = "/etc/pihole-plus/ts.crt", "/etc/pihole-plus/ts.key"
+    r = subprocess.run(["tailscale", "cert", "--cert-file", tmp_c, "--key-file", tmp_k, dom], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise ApiError(L("יצירת התעודה נכשלה: ", "Certificate request failed: ") + (r.stderr or r.stdout)[-200:])
+    pem = open(tmp_k).read() + open(tmp_c).read()
+    cur = open("/etc/pihole/tls.pem").read() if os.path.exists("/etc/pihole/tls.pem") else ""
+    if cur == pem and read_json(CONFIG_FILE, {}).get("https_domain") == dom:
+        return {"ok": True, "url": f"https://{dom}/admin/", "unchanged": True}  # nothing to renew
+    if os.path.exists("/etc/pihole/tls.pem") and not os.path.exists("/etc/pihole-plus/tls.pem.orig"):
+        subprocess.run(["cp", "-a", "/etc/pihole/tls.pem", "/etc/pihole-plus/tls.pem.orig"])
+    with open("/etc/pihole/tls.pem", "w") as f:
+        f.write(pem)
+    subprocess.run(["chown", "pihole:pihole", "/etc/pihole/tls.pem"])
+    os.chmod("/etc/pihole/tls.pem", 0o600)
+    subprocess.run(["pihole-FTL", "--config", "webserver.domain", dom], capture_output=True)
+    c = read_json(CONFIG_FILE, {})
+    c["https_domain"] = dom
+    write_json(CONFIG_FILE, c, 0o644)
+    threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+    af_log(f"HTTPS הופעל: https://{dom}/admin/", f"HTTPS enabled: https://{dom}/admin/", kind="power")
+    return {"ok": True, "url": f"https://{dom}/admin/"}
+
+
+def https_renew_loop():
+    """Tailscale certificates last 90 days; tailscale reuses a valid one, so this only restarts FTL on a real renewal."""
+    while True:
+        time.sleep(24 * 3600)
+        try:
+            if read_json(CONFIG_FILE, {}).get("https_domain") and https_status()["cert_ready"]:
+                https_setup()
+        except Exception as e:
+            log("https renew:", e)
+
+
 # --------------------------------------------------------------------------- AI tools
 def t_overview():
     s = ftl.call("GET", "/stats/summary")
@@ -1007,6 +1683,8 @@ TOOLS = [
     {"type": "function", "function": {"name": "server_health", "description": "Server state: CPU, memory, disk, temperature, services, updates", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "run_diagnostics", "description": "Runs all diagnostics (DNS, services, disk, memory, clock, lists, Pi-hole messages) and returns what is OK, what is not, and the self-repair log", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "list_blocklists", "description": "Subscribed blocklists and how many domains each has", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "internet_status", "description": "Internet connection: latency, DNS speed, outages in the last hour", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "security_score", "description": "Network security score 0-100 with what is missing and tips", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "list_schedules", "description": "Bedtime schedules that cut devices off at set hours", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "propose_action", "description": "Proposes a change to the user; nothing happens until they press Confirm. allow_domain/deny_domain need domain; pause_blocking needs minutes; block_device needs ip, optional minutes (0 = until reconnected) and name; unblock_device needs ip; reboot_server only when really needed.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_TYPES}, "domain": {"type": "string"}, "ip": {"type": "string"}, "name": {"type": "string"}, "minutes": {"type": "integer"}, "reason": {"type": "string", "description": "short reason, in the user's language"}}, "required": ["action", "reason"]}}},
 ]
@@ -1032,6 +1710,12 @@ def run_tool(name, args, proposals):
         return t_lists()
     if name == "list_schedules":
         return schedules()
+    if name == "internet_status":
+        n = net_status()
+        n["samples"] = n["samples"][-10:]
+        return n
+    if name == "security_score":
+        return security_score()
     if name == "run_diagnostics":
         run_checks(fix=False)
         return autofix_state()
@@ -1228,9 +1912,17 @@ def system_prompt(lite=False):
         + ("- ALWAYS answer in Hebrew. " if he else "- ALWAYS answer in English. ")
         + "Be short, clear and friendly. Lists and **bold** are fine. Write domains as they are.\n"
         "- Never invent data; only use real data" + (" given to you below.\n" if lite else " fetched with the tools.\n")
-        + "- When a site doesn't work or is blocked: explain which list or rule blocks it; suggest allowing it only if it makes sense.\n"
+        + "- Site questions: the check_domain result is the truth. Its 'verdict' says whether the site is REALLY blocked right now "
+        "(it resolves the site through Pi-hole and reads what happened to the devices). Never assume a site is blocked just "
+        "because the user says so or because it appears in some list. If verdict is 'clean' or 'allowed', say clearly that "
+        "Pi-hole does NOT block it, and suggest other causes. If 'blocked', answer in this shape: the site is in category "
+        "<categories> and is blocked because <reasons>. If 'blocked_some', say for which devices. Suggest allowing only if it makes sense.\n"
         "- Never suggest allowing porn, gambling, phishing or malware sites.\n"
         "- The server also repairs common problems by itself every 10 minutes (self-repair).\n"
+        "- SCOPE: you only help with this home network and server: Pi-hole, blocked or slow sites, devices, internet "
+        "connection, Wi-Fi/DNS, network security, parental controls and the server's health. If the user asks about "
+        "anything else (general knowledge, homework, writing, coding, recipes, news, chit-chat...), politely decline in "
+        "one or two short sentences, without answering it, and say what you can help with instead.\n"
     )
     if lite:
         return base + (
@@ -1261,9 +1953,8 @@ def lite_context(question):
         for d in doms:
             try:
                 r = check_domain(d)
-                ctx["domain_checks"].append({"domain": r["domain"], "verdict": r["verdict"],
-                                             "lists": [l["address"] for l in r["lists"] if l["enabled"]][:4],
-                                             "rules": [(x["type"], x["kind"], x["domain"]) for x in r["rules"]][:4]})
+                ctx["domain_checks"].append({k: r[k] for k in ("domain", "verdict", "summary", "categories", "reasons",
+                                                                 "blocked_for", "live_answer")})
             except Exception as e:
                 ctx["domain_checks"].append({"domain": d, "error": str(e)})
         ctx["recent_queries_for_domain"] = t_recent("", doms[0], False, 12)
@@ -1278,6 +1969,10 @@ def lite_context(question):
         ctx["health"] = {k: h[k] for k in ("cpu", "ram", "disk", "temp", "uptime", "reboot_required")}
         ctx["diagnostics"] = [{"id": c["id"], "level": c["level"], "label": c["en"]} for c in run_checks(fix=False)]
         ctx["recent_repairs"] = events(5)
+    if re.search(r"internet|slow|speed|ping|wifi|אינטרנט|איטי|מהירות|אבטחה|security|secure|מאובטח", q):
+        n = net_status()
+        ctx["internet"] = {k: n[k] for k in ("now", "uptime_pct", "avg_ping", "down_since")}
+        ctx["security"] = security_score()
     if re.search(r"suspicious|now|recent|block|חשוד|עכשיו|לאחרונה|נחסם|חסום", q):
         ctx["recent_blocked"] = t_recent("", "", True, 15)
     return ctx
@@ -1452,6 +2147,10 @@ READ_ONLY = {
     "update_log": lambda b: update_log_tail(),
     "events": lambda b: {"events": events(int(b.get("limit") or 30))},
     "schedules": lambda b: schedules(),
+    "net_status": lambda b: net_status(),
+    "wa_status": wa_status,
+    "https_status": lambda b: https_status(),
+    "security": lambda b: security_score(),
     "autofix": lambda b: autofix_state(),
 }
 MUTATING = {
@@ -1466,6 +2165,12 @@ MUTATING = {
     "schedule_set": schedule_set,
     "schedule_delete": schedule_delete,
     "power": lambda b: power(b.get("what")),
+    "focus_start": lambda b: focus_start(b.get("ip", ""), b.get("minutes"), b.get("cats"), b.get("name") or ""),
+    "focus_stop": lambda b: focus_stop(b.get("ip", "")),
+    "wa_reg_begin": wa_reg_begin,
+    "wa_reg_finish": wa_reg_finish,
+    "wa_delete": wa_delete,
+    "https_setup": https_setup,
 }
 
 
@@ -1489,6 +2194,17 @@ class Handler(BaseHTTPRequestHandler):
         if not token or self.headers.get("X-Plus-Token") != token:
             return self._send(403, {"error": "forbidden"})
         ep = self.path.strip("/").split("?")[0]
+        if ep in ("wa_login_begin", "wa_login_finish"):
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+                _tl.lang = "en" if self.headers.get("X-Lang") == "en" else "he"
+                return self._send(200, (wa_login_begin if ep == "wa_login_begin" else wa_login_finish)(body))
+            except ApiError as e:
+                return self._send(200, {"error": str(e)})
+            except Exception as e:
+                log("webauthn error", repr(e))
+                return self._send(200, {"error": L("אימות נכשל", "Verification failed")})
         n = int(self.headers.get("Content-Length") or 0)
         try:
             body = json.loads(self.rfile.read(n) or b"{}") if n else {}
@@ -1526,6 +2242,9 @@ def main():
     threading.Thread(target=updates_loop, daemon=True).start()
     threading.Thread(target=autofix_loop, daemon=True).start()
     threading.Thread(target=schedule_loop, daemon=True).start()
+    threading.Thread(target=netmon_loop, daemon=True).start()
+    threading.Thread(target=focus_loop, daemon=True).start()
+    threading.Thread(target=https_renew_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

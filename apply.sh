@@ -25,6 +25,7 @@ fi
 # header injection; only rewritten when it differs, so the path watcher doesn't loop
 VER=$(cat "$SRC"/web/*.js "$SRC"/web/*.css | md5sum | cut -c1-8)
 BLOCK="<!-- PIHOLE-PLUS START -->
+<? local _pp = io.open('/var/www/html/admin/plus/wa_hook.lp') if _pp then _pp:close() mg.include('/var/www/html/admin/plus/wa_hook.lp', 'a') end ?>
 <link rel=\"stylesheet\" href=\"<?=webhome?>plus/plus.css?v=$VER\">
 <script src=\"<?=webhome?>plus/i18n-he.js?v=$VER\"></script>
 <script defer src=\"<?=webhome?>plus/plus.js?v=$VER\"></script>

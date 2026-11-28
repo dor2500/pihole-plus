@@ -12,9 +12,15 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 
 - 🎨 **Modern theme**: dark and light modes, the Heebo font, rounded cards, gradient stat tiles and a phone-friendly layout.
 - 🌐 **Hebrew or English**: a full right-to-left Hebrew translation of the Pi-hole interface, switchable with one click in the top bar.
-- 🤖 **AI assistant**: ask *"why doesn't this site load?"*, *"which device is the most active?"* or *"anything suspicious today?"*. It looks up live data from your Pi-hole (queries, lists, devices, server health) before answering. It can **propose** actions such as allowing a site, cutting a device off or pausing blocking, and nothing happens until you press *Confirm*.
+- 🤖 **AI assistant**: ask *"why doesn't this site load?"*, *"which device is the most active?"* or *"anything suspicious today?"*. It looks up live data from your Pi-hole (queries, lists, devices, server health) before answering. It sticks to your network and server, and politely declines unrelated questions. It can **propose** actions such as allowing a site, cutting a device off or pausing blocking, and nothing happens until you press *Confirm*.
 - 🩺 **Diagnostics & self-repair**: every 10 minutes it checks DNS resolution, services, blocklist age, disk space, memory, the clock, failed system units and Pi-hole's own diagnosis messages, and **fixes what it safely can**: it restarts a stopped DNS server or service, updates stale blocklists, frees disk space and re-syncs the clock. Every repair is logged. You can also run it on demand, or turn auto-repair off.
-- 🔍 **Why is it blocked?**: type a site and see exactly which list or rule blocks it, with one-click allow or block.
+- 🔍 **Why is it blocked?**: tells you whether a site is **really** blocked right now. It asks Pi-hole the way a device does and reads what happened to each device. If it is blocked, it gives the **category** (ads & tracking, malware, phishing, adult, gambling, smart-TV tracking…) and the exact reason (which list or rule). It also tells you when a site is blocked only for some devices, or not at all. One click to allow or block.
+- 🔐 **Face ID / fingerprint login**: log in from your phone with a passkey instead of the password. The phone verifies you, the server checks the signature, and no password is stored. Needs HTTPS with a real certificate; settings walk you through enabling it for free with Tailscale.
+- 🌐 **Internet status**: live ping and DNS speed with a graph, last-hour uptime, and a notification when the internet drops and comes back.
+- 🛡️ **Security score**: 0–100 for your network and server (blocking, lists, DNSSEC, updates, Fail2Ban, SSH, firewall…) with concrete tips.
+- 📡 **Live activity**: the latest requests on the network as they happen, with blocked ones highlighted.
+- 📚 **Homework mode**: block only social media, video and/or games on one device for 30 min to 2 hours; everything else keeps working.
+- 🆕 **New device alerts**: a notification when an unknown device joins the network, and a "New" badge on it.
 - 📱 **Home devices**: every device on the network, with its maker and last activity. You can name devices and cut a device's internet for 30 minutes, an hour or until you say so; it reconnects automatically when the time is up.
 - 🌙 **Bedtime schedules**: cut a device's internet automatically every night (e.g. 21:30–07:00, Sunday to Thursday). It reconnects in the morning, and reconnecting it by hand skips just that night.
 - ⏻ **Power menu**: restart DNS, update blocklists, run the self-repair, **restart or shut down the server**. Each needs a confirmation, and the page reloads by itself once the server is back.
@@ -27,9 +33,13 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 |---|---|---|
 | ![AI assistant](docs/screenshots/ai-en.png) | ![Server health](docs/screenshots/health-en.png) | ![Domain check](docs/screenshots/check-he.png) |
 
-| Home devices & bedtime | Power menu | Quick search (Ctrl+K) |
+| Home devices, bedtime & homework mode | Why is it blocked? (category + reason) | Settings: AI & biometric login |
 |---|---|---|
-| ![Devices](docs/screenshots/devices-en.png) | ![Power menu](docs/screenshots/power-en.png) | ![Command palette](docs/screenshots/palette-en.png) |
+| ![Devices](docs/screenshots/devices-en.png) | ![Domain check](docs/screenshots/check-en.png) | ![Settings](docs/screenshots/settings-en.png) |
+
+| Power menu | Quick search (Ctrl+K) |
+|---|---|
+| ![Power menu](docs/screenshots/power-en.png) | ![Command palette](docs/screenshots/palette-en.png) |
 
 | Light theme, English | Hebrew, dark |
 |---|---|
@@ -102,6 +112,7 @@ In **auto** mode (the default) it tries the providers you added a key for first.
 - **Login required:** all new tools are only available to logged-in Pi-hole users. The browser calls `/admin/plus/api`, a Lua page that Pi-hole serves only after login and that checks the CSRF token. That page forwards the request with a shared token to a local service listening on `127.0.0.1:8095` only.
 - **Keys stay on the server:** AI keys are stored only in `/etc/pihole-plus/ai.json` (mode 600) and are never sent to the browser.
 - **What the AI provider sees:** when you ask the assistant something, the relevant network data (domain names, device names and addresses, statistics) is sent to the AI provider you chose. Some free tiers may use prompts to improve their models. If that's not OK for you, use a local *custom server*.
+- **Biometric login:** standard WebAuthn passkeys. The private key never leaves the phone. The server keeps only the public key (`/etc/pihole-plus/passkeys.json`), checks every signature and sign counter, and only then opens a normal Pi-hole session. The login check runs through a hook on Pi-hole's own login page and only answers to a valid signature.
 - **Confirmation for changes:** the assistant can't change anything by itself. Every change needs a click on *Confirm*. Automatic self-repair only does safe maintenance: restarting services, updating lists, cleaning caches and syncing the clock. It never reboots on its own.
 
 ## How cutting a device off works
