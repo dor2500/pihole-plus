@@ -604,3 +604,4 @@ html.pp-he .pp-live-list li .pp-ltr { text-align: right; }
 .pp-bio-btn i { font-size: 20px; color: var(--pp-accent-2); }
 .pp-bio-set .pp-maint-row b i { color: var(--pp-accent); margin-inline-end: 4px; }
 .pp-bio-set .pp-row { margin-top: 10px; }
+a.pp-bio-btn { text-decoration: none; }

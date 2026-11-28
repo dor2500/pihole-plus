@@ -1504,6 +1504,11 @@ def wa_delete(body):
 def wa_login_begin(body):
     rp, origin = (body.get("rp") or "").lower(), body.get("origin") or ""
     keys = [k for k in _passkeys()["keys"] if k["rp"] == rp]
+    secure = read_json(CONFIG_FILE, {}).get("https_domain", "")
+    if secure and rp != secure:
+        # opened at the plain address (e.g. http://192.168.1.3): point the login page to the secure name
+        return {"none": True, "https_url": f"https://{secure}/admin/login",
+                "has_keys": any(k["rp"] == secure for k in _passkeys()["keys"])}
     if not keys:
         return {"none": True}
     ch = _wa_new_challenge("login", rp, origin)
@@ -1575,14 +1580,19 @@ def https_setup(body=None):
         raise ApiError(L("Tailscale לא מותקן בשרת", "Tailscale is not installed on the server"))
     if not st["logged_in"]:
         raise ApiError(L("Tailscale בשרת לא מחובר. התחבר קודם.", "Tailscale on the server is logged out. Log in first."))
-    if not st["cert_ready"] or not st["dns_name"]:
+    if not st["dns_name"]:
         raise ApiError(L("ב-Tailscale צריך להפעיל MagicDNS ו-HTTPS Certificates (בדף DNS בלוח הבקרה של Tailscale)",
                          "Enable MagicDNS and HTTPS Certificates in the Tailscale admin console (DNS page)"))
     dom = st["dns_name"]
     tmp_c, tmp_k = "/etc/pihole-plus/ts.crt", "/etc/pihole-plus/ts.key"
     r = subprocess.run(["tailscale", "cert", "--cert-file", tmp_c, "--key-file", tmp_k, dom], capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
-        raise ApiError(L("יצירת התעודה נכשלה: ", "Certificate request failed: ") + (r.stderr or r.stdout)[-200:])
+        msg = (r.stderr or r.stdout)
+        if "does not support getting TLS certs" in msg:
+            raise ApiError(L("ב-Tailscale צריך להפעיל HTTPS Certificates (בתחתית דף DNS בלוח הבקרה של Tailscale)",
+                             "Enable HTTPS Certificates at the bottom of the DNS page in the Tailscale admin console"))
+        raise ApiError(L("יצירת התעודה נכשלה: ", "Certificate request failed: ") + msg[-200:])
+    ensure_lan_dns(dom)
     pem = open(tmp_k).read() + open(tmp_c).read()
     cur = open("/etc/pihole/tls.pem").read() if os.path.exists("/etc/pihole/tls.pem") else ""
     if cur == pem and read_json(CONFIG_FILE, {}).get("https_domain") == dom:
@@ -1602,12 +1612,38 @@ def https_setup(body=None):
     return {"ok": True, "url": f"https://{dom}/admin/"}
 
 
+def lan_ip():
+    for ip in subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split():
+        if "." in ip and not ip.startswith(("100.", "127.", "172.17.")):
+            return ip
+    return ""
+
+
+def ensure_lan_dns(dom):
+    """Make Pi-hole answer the secure name with the home IP, so phones at home reach the server directly
+    over the LAN (no Tailscale app needed) while the certificate still matches the name."""
+    ip = lan_ip()
+    if not ip:
+        return
+    entry = f"{ip} {dom}"
+    try:
+        # pihole-FTL's own CLI (we run as root); the API refuses config changes from a CLI-password session
+        cur = subprocess.run(["pihole-FTL", "--config", "dns.hosts"], capture_output=True, text=True, timeout=20).stdout.strip()
+        hosts = json.loads(cur) if cur.startswith("[") else []
+        new = [h for h in hosts if not (len(h.split()) >= 2 and dom in h.split()[1:])] + [entry]
+        if new != hosts:
+            r = subprocess.run(["pihole-FTL", "--config", "dns.hosts", json.dumps(new)], capture_output=True, text=True, timeout=30)
+            log("local DNS:", entry, "ok" if r.returncode == 0 else r.stderr[-200:])
+    except Exception as e:
+        log("local DNS record failed:", e)
+
+
 def https_renew_loop():
     """Tailscale certificates last 90 days; tailscale reuses a valid one, so this only restarts FTL on a real renewal."""
     while True:
         time.sleep(24 * 3600)
         try:
-            if read_json(CONFIG_FILE, {}).get("https_domain") and https_status()["cert_ready"]:
+            if read_json(CONFIG_FILE, {}).get("https_domain"):
                 https_setup()
         except Exception as e:
             log("https renew:", e)
