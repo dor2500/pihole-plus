@@ -548,6 +548,7 @@
     hero.querySelector(".pp-insight-refresh").addEventListener("click", () => loadInsight(true));
     loadInsight(false);
     injectCards(content);
+    injectWeekly(content);
     offerBiometric(hero);
   }
 
@@ -697,6 +698,54 @@
     setInterval(loadSec, 300000);
     setInterval(loadLive, 4000);
   }
+  // vertical bars; each value is [total, blocked]
+  const fmtShort = (n) => new Intl.NumberFormat(HE ? "he-IL" : "en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
+  function miniBars(vals, labels, cls, showVals) {
+    const max = Math.max(1, ...vals.map((v) => v[0]));
+    return `<div class="pp-bars ${cls || ""}">${vals.map((v, i) => `<div class="pp-bar" title="${esc(labels ? labels[i] : "")}: ${fmtNum(v[0])}${v[1] ? ` · ${T("נחסמו", "blocked")} ${fmtNum(v[1])}` : ""}">
+      ${showVals ? `<em>${fmtShort(v[0])}</em>` : ""}<span style="height:${Math.max(2, Math.round(v[0] / max * 100))}%"><i style="height:${v[0] ? Math.round(v[1] / v[0] * 100) : 0}%"></i></span>${labels ? `<small>${esc(labels[i])}</small>` : ""}</div>`).join("")}</div>`;
+  }
+
+  // per-device: what it talked to in the last 24 hours
+  function deviceDetail(d) {
+    const box = el(`<div class="pp-detail"><div class="pp-skeleton"></div><div class="pp-skeleton short"></div></div>`);
+    api("device_detail", { ip: d.ip }).then((r) => {
+      if (!r.total) { box.innerHTML = `<p class="pp-muted pp-small">${T("אין פעילות DNS ב-24 השעות האחרונות.", "No DNS activity in the last 24 hours.")}</p>`; return; }
+      const row = (x, blocked) => `<li><span class="pp-ltr" dir="ltr">${esc(x.domain)}</span><small>${fmtNum(x.count)}</small>${blocked ? "" : `<button class="pp-icon-btn pp-btn-xs" data-deny="${esc(x.domain)}" title="${T("חסום את האתר", "Block this site")}" aria-label="${T("חסום את האתר", "Block this site")}"><i class="fa-solid fa-ban"></i></button>`}</li>`;
+      box.innerHTML = `<div class="pp-detail-nums"><div><b>${fmtNum(r.total)}${r.capped ? "+" : ""}</b><small>${T("בקשות ב-24 שעות", "requests in 24h")}</small></div>
+          <div><b class="pp-bad-num">${fmtNum(r.blocked)}</b><small>${T("נחסמו", "blocked")} (${r.pct}%)</small></div></div>
+        ${miniBars(r.hours.map((h) => [h, 0]), r.hours.map((_, i) => `${String(i).padStart(2, "0")}:00`), "pp-bars-hours")}<div class="pp-hours-axis" dir="ltr"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
+        <div class="pp-detail-lists"><div><h6>${T("האתרים שהוא פונה אליהם הכי הרבה", "Sites it talks to most")}</h6><ul class="pp-dlist">${r.top.map((x) => row(x, false)).join("")}</ul></div>
+        ${r.top_blocked.length ? `<div><h6>${T("מה נחסם לו", "What got blocked")}</h6><ul class="pp-dlist pp-dlist-blk">${r.top_blocked.map((x) => row(x, true)).join("")}</ul></div>` : ""}</div>`;
+      box.querySelectorAll("[data-deny]").forEach((b) => b.addEventListener("click", async () => {
+        const dom = b.dataset.deny;
+        if (!(await confirmBox(T("לחסום את האתר?", "Block this site?"), `${dom} ${T("ייחסם לכל המכשירים בבית.", "will be blocked for every device at home.")}`, T("חסום", "Block"), true))) return;
+        try { await api("action", { action: "deny_domain", domain: dom }); toast(T("האתר נחסם", "Site blocked"), "ok"); b.closest("li").classList.add("pp-dl-done"); b.remove(); }
+        catch (e) { toast(e.message, "err"); }
+      }));
+    }).catch((e) => { box.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; });
+    return box;
+  }
+
+  // dashboard: the last 7 days at a glance
+  function injectWeekly(content) {
+    if ($("#pp-week")) return;
+    const card = el(`<div id="pp-week" class="pp-card pp-week pp-no-tr"><div class="pp-card-head"><span><i class="fa-solid fa-calendar-week"></i> ${T("השבוע ברשת", "This week on your network")}</span><span class="pp-muted pp-small" data-sum></span></div>
+      <div class="pp-week-body"><div data-bars><div class="pp-skeleton tall"></div></div><div class="pp-week-side" data-side><div class="pp-skeleton"></div><div class="pp-skeleton short"></div></div></div></div>`);
+    const after = $("#pp-cards");
+    if (after) after.after(card); else content.appendChild(card);
+    api("weekly").then((w) => {
+      const dayFmt = new Intl.DateTimeFormat(HE ? "he-IL" : "en-US", { weekday: "short" });
+      card.querySelector("[data-sum]").textContent = `${fmtNum(w.total)} ${T("בקשות", "requests")} · ${w.pct}% ${T("נחסמו", "blocked")}`;
+      card.querySelector("[data-bars]").innerHTML = miniBars(w.days.map((x) => [x.total, x.blocked]), w.days.map((x) => dayFmt.format(new Date(x.date + "T12:00:00"))), "pp-bars-week", true)
+        + `<div class="pp-legend"><span><i class="pp-lg-all"></i>${T("כל הבקשות", "All requests")}</span><span><i class="pp-lg-blk"></i>${T("נחסמו", "Blocked")}</span></div>`;
+      const busy = w.busiest_hour != null ? `<div class="pp-week-fact"><i class="fa-solid fa-clock"></i><span>${T("השעה הכי עמוסה", "Busiest hour")}<b dir="ltr">${String(w.busiest_hour).padStart(2, "0")}:00</b></span></div>` : "";
+      card.querySelector("[data-side]").innerHTML = `${busy}
+        <div class="pp-week-lists"><div><h6>${T("הכי נחסם השבוע", "Most blocked this week")}</h6><ol class="pp-rank">${w.top_blocked.map((x) => `<li><span class="pp-ltr" dir="ltr">${esc(x.domain)}</span><small>${fmtShort(x.count)}</small></li>`).join("") || `<li class="pp-muted">–</li>`}</ol></div>
+        <div><h6>${T("המכשירים הכי פעילים", "Most active devices")}</h6><ol class="pp-rank">${w.top_clients.map((x) => `<li><span>${esc(x.name)}</span><small>${fmtShort(x.count)}</small></li>`).join("") || `<li class="pp-muted">–</li>`}</ol></div></div>`;
+    }).catch(() => card.remove());
+  }
+
   function openSecurity(s) {
     const c = el(`<div class="pp-security pp-no-tr"><div class="pp-sec-top"><div class="pp-ring pp-ring-lg" style="--p:${s ? s.score : 0}"><span>${s ? s.score : "–"}</span></div>
       <div><h4>${T("ציון אבטחה", "Security score")}</h4><p class="pp-muted">${T("כמה הרשת והשרת מוגנים. כל סעיף שחסר מוריד נקודות.", "How well the network and server are protected. Each missing item costs points.")}</p></div></div>
@@ -1004,6 +1053,14 @@
         const sb = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-moon"></i> ${schedOf(d) ? T("ערוך זמן שינה", "Edit bedtime") : T("זמן שינה", "Bedtime")}</button>`);
         sb.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(schedForm(d)); });
         acts.appendChild(sb);
+        const db = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm" aria-expanded="false"><i class="fa-solid fa-chart-simple"></i> ${T("מה הוא עושה?", "What's it doing?")}</button>`);
+        db.addEventListener("click", () => {
+          const ed = card.querySelector(".pp-sched-edit");
+          if (ed.querySelector(".pp-detail")) { ed.innerHTML = ""; db.setAttribute("aria-expanded", "false"); return; }
+          ed.innerHTML = ""; db.setAttribute("aria-expanded", "true");
+          ed.appendChild(deviceDetail(d));
+        });
+        acts.appendChild(db);
         grid.appendChild(card);
       }
     }

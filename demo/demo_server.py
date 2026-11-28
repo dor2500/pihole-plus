@@ -91,6 +91,20 @@ def plus_api(ep, body):
                     {"id": "memory", "level": "warn", "ok": False, "fixable": False, "label": "ה-Swap כמעט מלא (92%): השרת עלול להיות איטי" if he else "Swap is almost full (92%): the server may be slow"}],
                     "log": [{"t": now - 3 * 86400, "ok": True, "msg": "Plex הופעל מחדש אחרי שנעצר" if he else "Restarted Plex after it stopped"},
                             {"t": now - 6 * 86400, "ok": True, "msg": "רשימות החסימה היו בנות 11 ימים ועודכנו" if he else "Blocklists were 11 days old and were updated"}]}}
+    if ep == "weekly":
+        import datetime as _dt
+        tot = [24100, 26800, 31200, 29400, 35100, 41800, 30984]
+        blk = [520, 610, 702, 640, 815, 990, 581]
+        days = [{"date": (_dt.date.today() - _dt.timedelta(days=6 - i)).isoformat(), "total": tot[i], "blocked": blk[i]} for i in range(7)]
+        names = ["סלון" if he else "Living-room TV", "הטאבלט של הילדים" if he else "Kids tablet", "האייפון של אמא" if he else "Mom's iPhone", "פלייסטיישן" if he else "PlayStation"]
+        return {"days": days, "total": sum(tot), "blocked": sum(blk), "pct": round(sum(blk) / sum(tot) * 100, 1), "busiest_hour": 21,
+                "top_blocked": [{"domain": d, "count": c} for d, c in [("ads.example-tv.com", 1840), ("telemetry.example-tv.com", 960), ("app-measurement.com", 512), ("doubleclick.net", 388), ("ads.example-games.com", 207)]],
+                "top_clients": [{"ip": f"192.168.1.{10 + i}", "name": n, "count": c} for i, (n, c) in enumerate(zip(names, [61200, 38400, 21900, 17300]))]}
+    if ep == "device_detail":
+        hours = [40, 22, 10, 6, 5, 8, 30, 120, 210, 160, 140, 150, 180, 170, 160, 190, 260, 320, 380, 420, 460, 390, 240, 110]
+        return {"ip": "192.168.1.14", "total": sum(hours), "blocked": 214, "pct": round(214 / sum(hours) * 100, 1), "hours": hours, "capped": False,
+                "top": [{"domain": d, "count": c} for d, c in [("api.example-tv.com", 820), ("netflix.com", 610), ("youtube.com", 455), ("i.ytimg.com", 390), ("time.google.com", 120), ("ntp.example.org", 96)]],
+                "top_blocked": [{"domain": "ads.example-tv.com", "count": 214}]}
     if ep == "backups":
         return {"dir": "/var/backups/pihole-plus", "auto": True, "backups": [
             {"name": f"b{i}.tar.gz", "size": 412000 + i * 900, "time": now - i * 86400 - 3000, "reason": r}

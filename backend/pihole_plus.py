@@ -29,7 +29,7 @@ UPDATE_LOG = "/var/log/pihole-plus-update.log"
 FTL = "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 BACKUP_DIR = "/var/backups/pihole-plus"
 APPLY = "/opt/pihole-plus/apply.sh"
 
@@ -1419,10 +1419,15 @@ def security_score():
                       "tip": "" if got else L(tip_he, tip_en)})
 
     try:
-        b = ftl.call("GET", "/dns/blocking").get("blocking")
+        bj = ftl.call("GET", "/dns/blocking")
+        b, timer = bj.get("blocking"), bj.get("timer")
     except Exception:
-        b = None
-    add(20, b == "enabled", "החסימה פעילה", "Blocking is on", "הפעל את החסימה", "Turn blocking on")
+        b, timer = None, None
+    if b != "enabled" and timer:
+        m = max(1, round(timer / 60))
+        add(20, False, "החסימה פעילה", "Blocking is on", f"החסימה מושהית, תחזור לבד בעוד {m} דק'", f"Blocking is paused and comes back in {m} min")
+    else:
+        add(20, b == "enabled", "החסימה פעילה", "Blocking is on", "הפעל את החסימה", "Turn blocking on")
     try:
         g = ftl.call("GET", "/stats/summary").get("gravity", {})
         fresh = g.get("last_update") and time.time() - g["last_update"] < 8 * 86400
@@ -1456,11 +1461,123 @@ def security_score():
         "הגדר PermitRootLogin no ב-SSH", "Set PermitRootLogin no for SSH")
     fw = subprocess.run(["sh", "-c", "ufw status 2>/dev/null | grep -q 'Status: active' || nft list ruleset 2>/dev/null | grep -q 'hook input'"]).returncode == 0
     add(5, fw, "חומת אש פעילה בשרת", "A firewall is active on the server", "הפעל חומת אש (ufw)", "Turn on a firewall (ufw)")
+    ho = _dns_handout.get("result")
+    if ho:
+        add(10, ho["ok"], "הראוטר נותן למכשירים רק את Pi-hole כשרת DNS",
+            "The router gives devices only Pi-hole as their DNS",
+            "הראוטר נותן גם " + ", ".join(ho["others"][:3]) + ", אז מכשירים עוקפים את החסימה לפעמים",
+            "The router also hands out " + ", ".join(ho["others"][:3]) + ", so devices sometimes skip blocking")
     diag_bad = [c for c in _af["checks"] if c["level"] == "bad"]
     add(5, not diag_bad, "אין תקלות פתוחות באבחון", "No open problems in diagnostics", "פתח את בריאות השרת ותקן", "Open Server health and fix")
     score = sum(i["got"] for i in items)
     total = sum(i["pts"] for i in items)
     return {"score": round(score / total * 100), "items": items}
+
+
+# --------------------------------------------------------------------------- DNS hand-out check
+_dns_handout = {"result": None, "checked": 0}
+
+
+def dns_handout_check():
+    """Asks the network's DHCP server and IPv6 routers which DNS servers they give devices.
+    Anything that isn't this server means devices can skip Pi-hole."""
+    try:
+        out = subprocess.run(["pihole-FTL", "dhcp-discover"], capture_output=True, text=True, timeout=40).stdout
+    except Exception as e:
+        log("dhcp-discover:", e)
+        return None
+    mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split())
+    mine |= {"127.0.0.1", "::1"}
+    seen = re.findall(r"dns-server:\s*([0-9a-fA-F:.]+)", out) + re.findall(r"Recursive DNS server \d+/\d+:\s*([0-9a-fA-F:.]+)", out)
+    if not seen:
+        return None
+    others = []
+    for ip in seen:
+        if ip not in mine and ip not in others:
+            others.append(ip)
+    res = {"ok": not others, "others": others, "servers": list(dict.fromkeys(seen))}
+    _dns_handout.update(result=res, checked=int(time.time()))
+    return res
+
+
+def dns_handout_loop():
+    time.sleep(45)
+    while True:
+        dns_handout_check()
+        time.sleep(6 * 3600)
+
+
+# --------------------------------------------------------------------------- weekly report + device details
+_weekly = {"t": 0, "data": None}
+
+
+def device_names():
+    """IP -> the name people see in Home devices (own name, else hostname, else vendor)."""
+    out = {}
+    try:
+        for d in devices()["devices"]:
+            n = d["name"] or d["vendor"] or ""
+            for ip in d["ips"]:
+                out[ip] = n
+    except Exception:
+        pass
+    return out
+
+
+def weekly():
+    if _weekly["data"] and time.time() - _weekly["t"] < 600:
+        return _weekly["data"]
+    now = int(time.time())
+    frm = int(datetime.combine(datetime.now().date() - timedelta(days=6), datetime.min.time()).timestamp())
+    q = urllib.parse.urlencode({"from": frm, "until": now})
+    hist = ftl.call("GET", "/history/database?" + q).get("history", [])
+    days = {}
+    for i in range(7):
+        d = (datetime.now().date() - timedelta(days=6 - i)).isoformat()
+        days[d] = {"date": d, "total": 0, "blocked": 0}
+    hours = [0] * 24
+    for h in hist:
+        t = datetime.fromtimestamp(h["timestamp"])
+        k = t.date().isoformat()
+        if k in days:
+            days[k]["total"] += h.get("total", 0)
+            days[k]["blocked"] += h.get("blocked", 0)
+        hours[t.hour] += h.get("total", 0)
+    names = device_names()
+    tb = ftl.call("GET", "/stats/database/top_domains?" + q + "&blocked=true&count=5")
+    tc = ftl.call("GET", "/stats/database/top_clients?" + q + "&count=5")
+    clients = [{"ip": c["ip"], "name": names.get(c["ip"]) or (c.get("name") if c.get("name") not in ("pi.hole", "") else "") or c["ip"],
+                "count": c["count"]} for c in tc.get("clients", []) if c["ip"] not in ("::", "127.0.0.1", "::1")][:4]
+    dup = {c["name"] for c in clients if sum(1 for x in clients if x["name"] == c["name"]) > 1}
+    for c in clients:  # same name twice (e.g. two LG TVs): add the end of the address
+        if c["name"] in dup and c["name"] != c["ip"]:
+            c["name"] += " (" + c["ip"].split(".")[-1].split(":")[-1] + ")"
+    total, blocked = tb.get("total_queries", 0), tb.get("blocked_queries", 0)
+    data = {"days": list(days.values()), "total": total, "blocked": blocked,
+            "pct": round(blocked / total * 100, 1) if total else 0,
+            "busiest_hour": max(range(24), key=lambda i: hours[i]) if any(hours) else None,
+            "top_blocked": tb.get("domains", [])[:5], "top_clients": clients}
+    _weekly.update(t=time.time(), data=data)
+    return data
+
+
+def device_detail(ip):
+    ip = str(ip or "").strip()
+    if not re.match(r"^[0-9a-fA-F:.]{3,45}$", ip):
+        raise ApiError(L("כתובת לא תקינה", "Invalid address"))
+    since = int(time.time()) - 86400
+    r = ftl.call("GET", "/queries?" + urllib.parse.urlencode({"client_ip": ip, "length": 8000, "from": since}))
+    qs = r.get("queries", [])
+    allowed, blocked, hours = {}, {}, [0] * 24
+    for x in qs:
+        dom = x.get("domain") or ""
+        tgt = blocked if x.get("status") in BLOCKED_STATUSES else allowed
+        tgt[dom] = tgt.get(dom, 0) + 1
+        hours[datetime.fromtimestamp(x["time"]).hour] += 1
+    top = lambda m, n: [{"domain": k, "count": v} for k, v in sorted(m.items(), key=lambda kv: -kv[1])[:n]]
+    nb = sum(blocked.values())
+    return {"ip": ip, "total": len(qs), "blocked": nb, "pct": round(nb / len(qs) * 100, 1) if qs else 0,
+            "top": top(allowed, 8), "top_blocked": top(blocked, 5), "hours": hours, "capped": len(qs) >= 8000}
 
 
 # --------------------------------------------------------------------------- homework (focus) mode
@@ -2481,6 +2598,8 @@ READ_ONLY = {
     "security": lambda b: security_score(),
     "autofix": lambda b: autofix_state(),
     "backups": lambda b: backups(),
+    "weekly": lambda b: weekly(),
+    "device_detail": lambda b: device_detail(b.get("ip")),
 }
 MUTATING = {
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
@@ -2584,6 +2703,7 @@ def main():
     threading.Thread(target=focus_loop, daemon=True).start()
     threading.Thread(target=https_renew_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
+    threading.Thread(target=dns_handout_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")
