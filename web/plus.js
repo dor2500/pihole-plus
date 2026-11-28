@@ -203,7 +203,7 @@
     let opts;
     try { opts = await waHook("begin", { rp: location.hostname, origin: location.origin }); } catch (e) { return; }
     if (opts && opts.https_url && opts.has_keys) {
-      // plain address (e.g. http://192.168.1.3): biometric login lives on the secure name, which Pi-hole points to this server
+      // plain address (e.g. http://192.168.1.10): biometric login lives on the secure name, which Pi-hole points to this server
       const go = el(`<a class="pp-bio-btn pp-no-tr" href="${esc(opts.https_url)}"><i class="fa-solid fa-fingerprint"></i> ${T("כניסה עם זיהוי פנים / טביעת אצבע", "Sign in with Face ID / fingerprint")}</a>`);
       form.appendChild(go);
       return;

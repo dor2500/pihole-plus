@@ -1506,7 +1506,7 @@ def wa_login_begin(body):
     keys = [k for k in _passkeys()["keys"] if k["rp"] == rp]
     secure = read_json(CONFIG_FILE, {}).get("https_domain", "")
     if secure and rp != secure:
-        # opened at the plain address (e.g. http://192.168.1.3): point the login page to the secure name
+        # opened at the plain address (e.g. http://192.168.1.10): point the login page to the secure name
         return {"none": True, "https_url": f"https://{secure}/admin/login",
                 "has_keys": any(k["rp"] == secure for k in _passkeys()["keys"])}
     if not keys:
