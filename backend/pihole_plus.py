@@ -47,7 +47,9 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.7.1"
+VERSION = "1.8.0"
+REPO = "dor2500/pihole-plus"
+SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
 APPLY = "/opt/pihole-plus/apply.sh"
 
@@ -261,6 +263,87 @@ def pihole_versions():
     return data
 
 
+# --------------------------------------------------------------------------- Pi-hole Plus self-update
+_plus_upd = {"checked": 0, "latest": None, "tag": None, "url": None, "notes": [], "error": None, "running": False, "started": 0}
+
+
+def _vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or "0"))[:3])
+
+
+def _gh_get(url, headers=None, timeout=15):
+    req = urllib.request.Request(url, headers=dict({"User-Agent": "pihole-plus/" + VERSION}, **(headers or {})))
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def plus_update_check(force=False):
+    """Latest published GitHub release of Pi-hole Plus and its notes. Checked every 6 hours."""
+    if not force and _plus_upd["checked"] and time.time() - _plus_upd["checked"] < 6 * 3600:
+        return plus_update_state()
+    try:
+        rel = json.loads(_gh_get(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                 {"Accept": "application/vnd.github+json"}))
+        tag = str(rel.get("tag_name") or "")
+        if not re.fullmatch(r"v?\d+\.\d+(\.\d+)?", tag):
+            raise ValueError("unexpected release tag " + tag[:40])
+        latest = tag.lstrip("v")
+        notes = [re.sub(r"^[-*]\s*", "", ln).strip()[:160] for ln in (rel.get("body") or "").splitlines()
+                 if re.match(r"^\s*[-*]\s+\S", ln)]
+        _plus_upd.update(checked=time.time(), latest=latest, tag=tag, notes=notes[:8], url=rel.get("html_url"), error=None)
+        if _vtuple(latest) > _vtuple(VERSION) and load_state().get("plus_update_notified") != latest:
+            with state_lock:
+                st = load_state()
+                st["plus_update_notified"] = latest
+                save_state(st)
+            af_log(f"גרסה חדשה של Pi-hole Plus זמינה: {latest} (מותקנת {VERSION})",
+                   f"A new Pi-hole Plus version is available: {latest} (installed {VERSION})", kind="update")
+    except Exception as e:
+        _plus_upd.update(checked=time.time(), error=str(e)[:200])
+        log("Pi-hole Plus update check failed:", e)
+    return plus_update_state()
+
+
+def plus_update_state():
+    latest = _plus_upd["latest"]
+    return {"current": VERSION, "latest": latest, "available": bool(latest and _vtuple(latest) > _vtuple(VERSION)),
+            "notes": _plus_upd["notes"], "url": _plus_upd.get("url"), "checked": int(_plus_upd["checked"]), "error": _plus_upd["error"],
+            "running": subprocess.run(["systemctl", "is-active", "--quiet", "pihole-plus-selfupdate"]).returncode == 0}
+
+
+def plus_update_run():
+    """Back up, then run the official installer from GitHub in its own unit (it restarts this service)."""
+    stt = plus_update_check(True)
+    if not stt["available"]:
+        raise ApiError(L("Pi-hole Plus כבר מעודכן", "Pi-hole Plus is already up to date"))
+    if stt["running"]:
+        return {"status": "already_running"}
+    try:
+        backup_now("pre-update")
+    except Exception as e:
+        log("pre-update backup failed:", e)
+    tag = _plus_upd["tag"]
+    # the release's own source tarball, installed by the installer inside it
+    script = (f"set -e; echo \"=== $(date) updating Pi-hole Plus {VERSION} -> {tag}\"; D=$(mktemp -d); "
+              f"trap 'rm -rf $D' EXIT; curl -fsSL https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag} | tar xz -C $D; "
+              f"bash $D/*/install.sh --keep-theme; echo \"=== $(date) done\"")
+    subprocess.run(["systemctl", "reset-failed", "pihole-plus-selfupdate"], capture_output=True)
+    r = subprocess.run(["systemd-run", "--unit=pihole-plus-selfupdate", "--collect", "--property=Type=oneshot",
+                        "bash", "-c", f"{{ {script}; }} >>{SELF_UPDATE_LOG} 2>&1"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ApiError(L("העדכון לא התחיל: ", "Update did not start: ") + (r.stderr or "").strip()[:200])
+    _plus_upd.update(running=True, started=time.time())
+    af_log(f"עדכון Pi-hole Plus ל-{stt['latest']} התחיל", f"Pi-hole Plus update to {stt['latest']} started", kind="update")
+    return {"status": "started", "to": stt["latest"]}
+
+
+def plus_update_loop():
+    time.sleep(90)
+    while True:
+        plus_update_check(True)
+        time.sleep(6 * 3600)
+
+
 def updates_loop():
     time.sleep(30)
     while True:
@@ -339,6 +422,7 @@ def health():
                     "packages": _updates_cache["packages"], "job": dict(_update_job)},
         "pihole": pihole_versions(),
         "plus_version": VERSION,
+        "plus_update": plus_update_state(),
         "reboot_required": os.path.exists("/var/run/reboot-required"),
         "fail2ban_banned": banned,
         "autofix": autofix_state(),
@@ -3129,6 +3213,7 @@ READ_ONLY = {
     "temp_allow": lambda b: temp_allow_list(),
     "device_detail": lambda b: device_detail(b.get("ip")),
     "ratelimit": lambda b: ratelimit_status(),
+    "plus_update": lambda b: plus_update_check(False),
     "diag": lambda b: diag(),
     "maint": lambda b: maint(),
 }
@@ -3157,6 +3242,8 @@ MUTATING = {
     "notify_set": notify_set,
     "notify_test": notify_test,
     "temp_allow_add": lambda b: temp_allow(b.get("domain"), b.get("minutes")),
+    "plus_update_check": lambda b: plus_update_check(True),
+    "plus_update_run": lambda b: plus_update_run(),
     "temp_allow_end": lambda b: (temp_allow_end(clean_domain(b.get("domain"))), temp_allow_list())[1],
 }
 
@@ -3240,6 +3327,7 @@ def main():
     threading.Thread(target=netmon_loop, daemon=True).start()
     threading.Thread(target=focus_loop, daemon=True).start()
     threading.Thread(target=ratelimit_loop, daemon=True).start()
+    threading.Thread(target=plus_update_loop, daemon=True).start()
     threading.Thread(target=https_renew_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=dns_handout_loop, daemon=True).start()

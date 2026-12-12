@@ -84,7 +84,7 @@ Installer options:
 | `--keep-theme` | Don't switch Pi-hole's base theme to `default-dark` and full-width layout |
 | `--no-fonts` | Don't download the Heebo web font (the system font is used) |
 
-**Update:** run the install command again. Settings and AI keys are kept.
+**Update:** Pi-hole Plus checks GitHub Releases every 6 hours. When a new release is out, the dashboard and *Server health* show it with its notes, and **Update** installs it in one click (your settings are backed up first). You can also run the install command again. Settings and AI keys are kept.
 
 **Uninstall:**
 

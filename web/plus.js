@@ -565,6 +565,7 @@
     loadInsight(false);
     injectDiag(hero);
     injectRateLimit(hero);
+    offerPlusUpdate(hero);
     injectCards(content);
     injectWeekly(content);
     offerBiometric(hero);
@@ -1421,6 +1422,65 @@
     }));
   }
 
+  // ------------------------------------------------------------------ Pi-hole Plus updates
+  function plusNotes(u) {
+    return u.notes && u.notes.length ? `<ul class="pp-upd-notes">${u.notes.slice(0, 5).map((n) => `<li dir="auto">${esc(n)}</li>`).join("")}</ul>` : "";
+  }
+  function plusUpdateRow(u) {
+    if (!u) return "";
+    const st = u.running ? T("מתעדכן עכשיו…", "Updating now…")
+      : u.available ? T(`גרסה חדשה של Pi-hole Plus: ${u.latest}`, `New Pi-hole Plus version: ${u.latest}`)
+      : u.latest ? T("Pi-hole Plus מעודכן ✓", "Pi-hole Plus is up to date ✓") : T("Pi-hole Plus", "Pi-hole Plus");
+    const sub = `${T("מותקנת", "installed")} <span dir="ltr">v${esc(u.current)}</span>${u.checked ? " · " + T("נבדק ", "checked ") + ago(u.checked) : ""}${u.error ? " · " + T("הבדיקה נכשלה", "check failed") : ""}`;
+    return `<div class="pp-maint-row pp-plus-upd ${u.available ? "pp-upd-on" : ""}"><div><b>${st}</b><span class="pp-muted pp-small">${sub}</span>${u.available ? plusNotes(u) : ""}</div>
+      <div class="pp-row">${u.available && !u.running ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-pu="run"><i class="fa-solid fa-download"></i> ${T("עדכן", "Update")}</button>` : ""}
+      <button class="pp-btn pp-btn-ghost pp-btn-sm" data-pu="check" title="${T("בדוק עכשיו אם יש גרסה חדשה", "Check for a new version now")}"><i class="fa-solid fa-rotate"></i> ${T("בדוק", "Check")}</button></div></div>`;
+  }
+  function bindPlusUpdate(root, reload) {
+    root.querySelectorAll("[data-pu]").forEach((b) => b.addEventListener("click", async () => {
+      if (b.dataset.pu === "check") {
+        b.disabled = true;
+        try { const u = await api("plus_update_check", {}); toast(u.available ? T(`גרסה ${u.latest} זמינה`, `Version ${u.latest} is available`) : T("Pi-hole Plus מעודכן ✓", "Pi-hole Plus is up to date ✓"), "ok"); reload(); }
+        catch (e) { toast(e.message, "err"); b.disabled = false; }
+        return;
+      }
+      const u = await api("plus_update").catch(() => null);
+      if (u) runPlusUpdate(u);
+    }));
+  }
+  async function runPlusUpdate(u) {
+    if (!(await confirmBox(T(`לעדכן את Pi-hole Plus ל-${u.latest}?`, `Update Pi-hole Plus to ${u.latest}?`),
+      T("לפני העדכון נשמר גיבוי של ההגדרות. הממשק יופעל מחדש לכמה שניות; האינטרנט בבית לא נפגע.", "Your settings are backed up first. The interface restarts for a few seconds; home internet is not affected."),
+      T("עדכן עכשיו", "Update now")))) return;
+    try { await api("plus_update_run", {}); } catch (e) { toast(e.message, "err"); return; }
+    const o = el(`<div class="pp-overlay pp-open pp-wait"><div class="pp-confirm"><div class="pp-spinner"></div><h4>${T(`מעדכן את Pi-hole Plus ל-${esc(u.latest)}…`, `Updating Pi-hole Plus to ${esc(u.latest)}…`)}</h4><p class="pp-muted" data-s></p></div></div>`);
+    document.body.appendChild(o);
+    const t0 = Date.now();
+    const tick = async () => {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      o.querySelector("[data-s]").textContent = T(`עברו ${sec} שניות`, `${sec} seconds`);
+      try {
+        const p = await api("ping");
+        if (p.version === u.latest) { o.querySelector("h4").textContent = T("עודכן ✓ טוען מחדש…", "Updated ✓ Reloading…"); setTimeout(() => location.reload(), 1200); return; }
+      } catch (e) { /* restarting */ }
+      if (sec > 300) { o.querySelector("h4").textContent = T("העדכון לוקח יותר מהרגיל. בדוק ב'בריאות השרת'.", "The update is taking longer than usual. Check Server health."); setTimeout(() => o.remove(), 6000); return; }
+      setTimeout(tick, 3000);
+    };
+    setTimeout(tick, 4000);
+  }
+  async function offerPlusUpdate(hero) {
+    let u;
+    try { u = await api("plus_update"); } catch (e) { return; }
+    if (!u.available || u.running || store.get("pp_upd_skip_" + u.latest, "")) return;
+    const card = el(`<div class="pp-bio-offer pp-upd-offer pp-no-tr"><i class="fa-solid fa-gift"></i>
+      <div><b>${T(`גרסה חדשה של Pi-hole Plus זמינה: ${esc(u.latest)}`, `A new Pi-hole Plus version is available: ${esc(u.latest)}`)}</b>
+      <span class="pp-muted pp-small">${T("מותקנת", "Installed")} <span dir="ltr">v${esc(u.current)}</span></span>${plusNotes(u)}</div>
+      <div class="pp-row"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-skip>${T("אחר כך", "Later")}</button><button class="pp-btn pp-btn-primary pp-btn-sm" data-go><i class="fa-solid fa-download"></i> ${T("עדכן עכשיו", "Update now")}</button></div></div>`);
+    hero.parentNode.insertBefore(card, hero);
+    card.querySelector("[data-skip]").addEventListener("click", () => { store.set("pp_upd_skip_" + u.latest, "1"); card.remove(); });
+    card.querySelector("[data-go]").addEventListener("click", () => runPlusUpdate(u));
+  }
+
   function openHealth() {
     const c = el(`<div class="pp-health pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton"></div></div>`);
     const p = openPanel("health", T("בריאות השרת", "Server health"), "fa-heart-pulse", c, { wide: true });
@@ -1446,6 +1506,7 @@
             ${h.pihole && h.pihole.components.length ? `<div class="pp-maint-row"><div><b>${h.pihole.update ? T("גרסה חדשה של Pi-hole זמינה", "A new Pi-hole version is available") : T("Pi-hole מעודכן ✓", "Pi-hole up to date ✓")}</b>
               <span class="pp-muted pp-small" dir="ltr">${h.pihole.components.map((x) => `${esc(x.name)} ${esc(x.local || "?")}${x.update ? " → " + esc(x.remote) : ""}`).join(" · ")} · Plus v${esc(h.plus_version || "")}</span></div>
               <span class="pp-status pp-st-good" title="${T("אחרי כל עדכון Pi-hole Plus מתקין את עצמו מחדש ובודק שהכל עובד", "After every update Pi-hole Plus re-applies itself and checks everything")}"><i class="fa-solid fa-shield-heart"></i> ${T("שורד עדכונים", "Survives updates")}</span></div>` : ""}
+            ${plusUpdateRow(h.plus_update)}
             <div class="pp-maint-row"><div><b>${T("רשימות חסימה", "Blocklists")}</b><span class="pp-muted pp-small">${T("מתעדכנות אוטומטית פעם בשבוע", "auto-updated weekly")}</span></div>
               <button class="pp-btn pp-btn-ghost pp-btn-sm" data-m="gravity"><i class="fa-solid fa-rotate"></i> ${T("עדכן רשימות", "Update lists")}</button></div>
             <div class="pp-maint-row"><div><b>${T("שרת DNS", "DNS server")}</b><span class="pp-muted pp-small">${T("אם אתרים נטענים לאט או לא בכלל", "if sites load slowly")}</span></div>
@@ -1454,6 +1515,7 @@
           </div><pre class="pp-log" ${u.job.running || u.job.finished ? "" : "hidden"}></pre>
           <h5>${T("גיבויים", "Backups")}</h5><div class="pp-backups pp-muted">${T("טוען...", "Loading...")}</div>`;
         c.innerHTML = html;
+        bindPlusUpdate(c, load);
         bindDiag(c, load);
         renderBackups(c.querySelector(".pp-backups"));
         c.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", async () => {
