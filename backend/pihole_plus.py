@@ -26,10 +26,27 @@ AI_FILE = f"{CONF_DIR}/ai.json"
 STATE_FILE = f"{CONF_DIR}/state.json"
 CONFIG_FILE = f"{CONF_DIR}/config.json"
 UPDATE_LOG = "/var/log/pihole-plus-update.log"
-FTL = "http://127.0.0.1:80/api"
+FTL = "http://127.0.0.1:80/api"  # replaced at start-up by ftl_base(), which reads webserver.port
+
+
+def ftl_base():
+    """Pi-hole's own web server address. webserver.port looks like "80o,443os,[::]:80o" or "127.0.0.1:8880o";
+    take the first plain-HTTP IPv4 entry, so a reverse proxy in front of Pi-hole costs no extra hop."""
+    try:
+        raw = subprocess.run(["pihole-FTL", "--config", "webserver.port"], capture_output=True, text=True, timeout=10).stdout.strip()
+        for part in raw.split(","):
+            part = part.strip()
+            m = re.match(r"^(?:(\d{1,3}(?:\.\d{1,3}){3}):)?(\d+)([a-z]*)$", part)
+            if not m or "s" in m.group(3):
+                continue
+            host = m.group(1) if m.group(1) and m.group(1) != "0.0.0.0" else "127.0.0.1"
+            return f"http://{host}:{m.group(2)}/api"
+    except Exception as e:
+        print("pihole-plus: could not read webserver.port:", e, flush=True)
+    return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 BACKUP_DIR = "/var/backups/pihole-plus"
 APPLY = "/opt/pihole-plus/apply.sh"
 
@@ -1224,6 +1241,9 @@ def autofix_loop():
 def power(what):
     if what not in ("reboot", "shutdown"):
         raise ApiError(L("פעולה לא מוכרת", "Unknown action"))
+    if maint()["busy"]:
+        raise ApiError(L("עדכון מערכת רץ עכשיו. חכה שיסתיים ואז נסה שוב, כדי לא לשבור חבילות.",
+                         "A system update is running. Wait for it to finish, then try again, so no packages break."))
     if what == "reboot":
         af_log("השרת מופעל מחדש לבקשת המשתמש", "Server reboot requested by the user", kind="power")
     else:
@@ -1778,6 +1798,278 @@ def device_detail(ip):
     nb = sum(blocked.values())
     return {"ip": ip, "total": len(qs), "blocked": nb, "pct": round(nb / len(qs) * 100, 1) if qs else 0,
             "top": top(allowed, 8), "top_blocked": top(blocked, 5), "hours": hours, "capped": len(qs) >= 8000}
+
+
+# --------------------------------------------------------------------------- rate limiting
+FTL_LOGS = ("/var/log/pihole/FTL.log.1", "/var/log/pihole/FTL.log")
+RL_RE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+ .*?INFO: (Rate-limiting|Still rate-limiting|Ending rate-limitation of) ([0-9a-fA-F:.]+)(?:.*?made additional (\d+) queries)?")
+_rl_cache = {"t": 0, "data": None}
+
+
+def _rl_episodes(hours=24):
+    """Rate-limit episodes from FTL.log: [{ip, start, end|None, extra}] newest first."""
+    since = time.time() - hours * 3600
+    eps, open_ = [], {}
+    for path in FTL_LOGS:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 3_000_000))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except Exception:
+            continue
+        for ln in lines:
+            if "rate-limit" not in ln.lower():
+                continue
+            m = RL_RE.match(ln)
+            if not m:
+                continue
+            ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+            kind, ip = m.group(2), m.group(3)
+            if kind == "Rate-limiting":
+                if ip not in open_:
+                    open_[ip] = {"ip": ip, "start": int(ts), "end": None, "extra": 0}
+                    eps.append(open_[ip])
+            elif kind == "Still rate-limiting":
+                e = open_.get(ip)
+                if e is None:  # started before the part of the log we read
+                    e = open_[ip] = {"ip": ip, "start": int(ts) - 60, "end": None, "extra": 0}
+                    eps.append(e)
+                e["extra"] += int(m.group(4) or 0)
+            else:
+                e = open_.pop(ip, None)
+                if e:
+                    e["end"] = int(ts)
+    # an episode FTL never closed (e.g. FTL restarted) counts as over after 10 minutes of silence
+    for e in eps:
+        if e["end"] is None and e in open_.values() and time.time() - e["start"] > 6 * 3600:
+            e["end"] = e["start"] + 600
+    return sorted([e for e in eps if (e["end"] or time.time()) >= since], key=lambda e: -e["start"])
+
+
+def _rl_config():
+    try:
+        c = ftl.call("GET", "/config/dns/rateLimit").get("config", {}).get("dns", {}).get("rateLimit", {})
+        return {"count": c.get("count"), "interval": c.get("interval")}
+    except Exception:
+        return {"count": None, "interval": None}
+
+
+def _mac_vendor(ip):
+    try:
+        for d in ftl.call("GET", "/network/devices?max_devices=200&max_addresses=40").get("devices", []):
+            for a in d.get("ips", []):
+                if a.get("ip") == ip:
+                    return d.get("hwaddr") or "", d.get("macVendor") or "", a.get("name") or ""
+    except Exception:
+        pass
+    return "", "", ""
+
+
+def ratelimit_status(force=False):
+    if not force and _rl_cache["data"] and time.time() - _rl_cache["t"] < 30:
+        return _rl_cache["data"]
+    st = load_state().get("rl_relax")
+    out = {"limit": _rl_config(), "relaxed": st if st and st.get("until", 0) > time.time() else None, "clients": []}
+    names = device_names()
+    seen = set()
+    for e in _rl_episodes(24):
+        if e["ip"] in seen:
+            continue
+        seen.add(e["ip"])
+        frm, until = e["start"] - 120, (e["end"] or int(time.time())) + 5
+        top, peak, blocked_top = [], 0, False
+        try:
+            prm = {"client_ip": e["ip"], "from": frm, "until": until, "length": 20000}
+            if frm < time.time() - 22 * 3600:  # older than FTL's in-memory window: read the database
+                prm["disk"] = "true"
+            r = ftl.call("GET", "/queries?" + urllib.parse.urlencode(prm))
+            qs = r.get("queries", [])
+            doms, per_min, blk = {}, {}, {}
+            for x in qs:
+                d = x.get("domain") or ""
+                doms[d] = doms.get(d, 0) + 1
+                if x.get("status") in BLOCKED_STATUSES:
+                    blk[d] = True
+                k = int(x["time"]) // 60
+                per_min[k] = per_min.get(k, 0) + 1
+            top = [{"domain": k, "count": v, "type": "", "blocked": bool(blk.get(k))} for k, v in sorted(doms.items(), key=lambda kv: -kv[1])[:5]]
+            peak = max(per_min.values()) if per_min else 0
+            types = {}
+            for x in qs:
+                types[x.get("type") or "?"] = types.get(x.get("type") or "?", 0) + 1
+            qtypes = sorted(types.items(), key=lambda kv: -kv[1])[:4]
+        except Exception as ex:
+            log("ratelimit query lookup failed:", ex)
+            qtypes = []
+        mac, vendor, host = _mac_vendor(e["ip"])
+        ptr_sweep = sum(1 for t in top if t["domain"].endswith(".in-addr.arpa")) >= 3
+        out["clients"].append({
+            "ip": e["ip"], "name": names.get(e["ip"]) or (host if host not in ("", "pi.hole") else "") or vendor or e["ip"],
+            "mac": mac, "vendor": vendor, "start": e["start"], "end": e["end"], "active": e["end"] is None,
+            "dropped": e["extra"], "peak_rpm": peak, "top": top, "types": [{"type": k, "count": v} for k, v in qtypes],
+            "pattern": "ptr_sweep" if ptr_sweep else ("blocked_retry" if top and top[0]["blocked"] else "burst"),
+        })
+    _rl_cache.update(t=time.time(), data=out)
+    return out
+
+
+def _set_rl_count(n):
+    subprocess.run(["pihole-FTL", "--config", "dns.rateLimit.count", str(int(n))], capture_output=True, timeout=30)
+
+
+def ratelimit_relax(minutes):
+    minutes = max(5, min(int(minutes or 60), 24 * 60))
+    with state_lock:
+        st = load_state()
+        cur = st.get("rl_relax")
+        orig = cur["orig"] if cur else (_rl_config()["count"] or 1000)
+        if orig == 0:
+            raise ApiError(L("הגבלת הקצב כבויה ממילא", "Rate limiting is already off"))
+        relaxed = max(orig * 4, 10000)
+        st["rl_relax"] = {"until": int(time.time()) + minutes * 60, "orig": orig, "count": relaxed}
+        save_state(st)
+    _set_rl_count(relaxed)
+    _rl_cache["t"] = 0
+    af_log(f"הגבלת הקצב הורחבה ל-{relaxed} בדקה למשך {minutes} דק'", f"Rate limit relaxed to {relaxed}/min for {minutes} min", kind="action")
+    return ratelimit_status(True)
+
+
+def ratelimit_restore(auto=False):
+    with state_lock:
+        st = load_state()
+        cur = st.pop("rl_relax", None)
+        save_state(st)
+    if cur:
+        _set_rl_count(cur["orig"])
+        af_log(f"הגבלת הקצב חזרה ל-{cur['orig']} בדקה", f"Rate limit back to {cur['orig']}/min", kind="action")
+    _rl_cache["t"] = 0
+    return ratelimit_status(True)
+
+
+def ratelimit_loop():
+    while True:
+        time.sleep(30)
+        try:
+            cur = load_state().get("rl_relax")
+            if cur and cur.get("until", 0) <= time.time():
+                ratelimit_restore(auto=True)
+        except Exception as e:
+            log("ratelimit loop:", e)
+
+
+# --------------------------------------------------------------------------- live diagnostics bar
+_diag = {"t": 0, "data": None, "probe_t": 0, "probe": {}}
+
+
+def _dns_probe(server, port=53, name="pi-hole.net", timeout=1.5):
+    """One UDP A query; returns round-trip ms or None. No dig fork, so it is cheap enough to run every minute."""
+    import random
+    import socket
+    qid = random.randint(0, 65535)
+    pkt = qid.to_bytes(2, "big") + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    pkt += b"".join(len(p).to_bytes(1, "big") + p.encode() for p in name.split(".")) + b"\x00\x00\x01\x00\x01"
+    fam = socket.AF_INET6 if ":" in server else socket.AF_INET
+    s = socket.socket(fam, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        t0 = time.perf_counter()
+        s.sendto(pkt, (server, port))
+        while True:
+            data, _ = s.recvfrom(1500)
+            if data[:2] == pkt[:2]:
+                return round((time.perf_counter() - t0) * 1000, 1)
+    except Exception:
+        return None
+    finally:
+        s.close()
+
+
+def diag():
+    now = time.time()
+    if _diag["data"] and now - _diag["t"] < 10:
+        return _diag["data"]
+    out = {"upstreams": [], "avg_ms": None, "local_ms": None, "ftl": {}, "sys": {}}
+    try:
+        st = ftl.call("GET", "/stats/upstreams")
+        tot = wsum = 0
+        stats = {}
+        for u in st.get("upstreams", []):
+            if u.get("port", -1) == -1:
+                continue
+            stats[(u["ip"], u.get("port", 53))] = u
+            rsp = (u.get("statistics") or {}).get("response") or 0
+            if rsp > 0 and u.get("count"):
+                wsum += rsp * 1000 * u["count"]
+                tot += u["count"]
+        out["avg_ms"] = round(wsum / tot, 1) if tot else None
+        out["forwarded"] = st.get("forwarded_queries")
+        out["total"] = st.get("total_queries")
+        conf = ftl.call("GET", "/config/dns/upstreams").get("config", {}).get("dns", {}).get("upstreams", [])
+        if now - _diag["probe_t"] > 60:
+            probe = {}
+            for up in conf:
+                host, _, port = up.partition("#")
+                probe[up] = _dns_probe(host, int(port or 53))
+            _diag.update(probe=probe, probe_t=now)
+        for up in conf:
+            host, _, port = up.partition("#")
+            s = stats.get((host, int(port or 53))) or {}
+            out["upstreams"].append({"addr": up, "name": s.get("name") or "", "count": s.get("count", 0),
+                                     "avg_ms": round(((s.get("statistics") or {}).get("response") or 0) * 1000, 1) or None,
+                                     "probe_ms": _diag["probe"].get(up)})
+    except Exception as e:
+        log("diag upstreams:", e)
+    out["local_ms"] = _dns_probe("127.0.0.1", 53, "pi.hole")
+    try:
+        fi = ftl.call("GET", "/info/ftl").get("ftl", {})
+        rss = 0
+        try:
+            for ln in open(f"/proc/{fi.get('pid')}/status"):
+                if ln.startswith("VmRSS:"):
+                    rss = int(ln.split()[1]) * 1024
+        except Exception:
+            pass
+        out["ftl"] = {"rss": rss, "cpu": fi.get("%cpu"), "uptime": int(fi.get("uptime") or 0), "qpm": round((fi.get("query_frequency") or 0) * 60, 1) if fi.get("query_frequency") is not None else None}
+    except Exception as e:
+        log("diag ftl:", e)
+    try:
+        h_load = float(open("/proc/loadavg").read().split()[0])
+        mem = {}
+        for line in open("/proc/meminfo"):
+            k, v = line.split(":", 1)
+            mem[k] = int(v.split()[0]) * 1024
+        out["sys"] = {"cpu": min(100, round(h_load / (os.cpu_count() or 1) * 100)),
+                      "ram": round((1 - mem["MemAvailable"] / mem["MemTotal"]) * 100),
+                      "swap": round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / mem["SwapTotal"] * 100) if mem.get("SwapTotal") else 0,
+                      "temp": read_temp()}
+    except Exception:
+        pass
+    _diag.update(t=now, data=out)
+    return out
+
+
+# --------------------------------------------------------------------------- maintenance / reboot readiness
+def maint():
+    pkgs = []
+    try:
+        pkgs = [l.strip() for l in open("/var/run/reboot-required.pkgs") if l.strip()]
+    except Exception:
+        pass
+    broken = ""
+    try:
+        broken = subprocess.run(["dpkg", "--audit"], capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        pass
+    busy = bool(_update_job["running"])
+    try:  # apt/dpkg running right now (e.g. unattended upgrades)?
+        busy = busy or subprocess.run(["fuser", "/var/lib/dpkg/lock-frontend"], capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        pass
+    return {"updates": _updates_cache["count"], "packages": _updates_cache["packages"][:40],
+            "reboot_required": os.path.exists("/var/run/reboot-required"), "reboot_pkgs": sorted(set(pkgs))[:30],
+            "dpkg_broken": bool(broken), "dpkg_audit": broken[:600], "busy": busy,
+            "uptime": int(float(open("/proc/uptime").read().split()[0]))}
 
 
 # --------------------------------------------------------------------------- homework (focus) mode
@@ -2404,6 +2696,10 @@ def execute_action(a):
         return autofix_run(fix=True)
     if act == "system_update":
         return run_system_update()
+    if act == "ratelimit_relax":
+        return ratelimit_relax(a.get("minutes") or 60)
+    if act == "ratelimit_restore":
+        return ratelimit_restore()
     if act == "reboot_server":
         return power("reboot")
     if act == "shutdown_server":
@@ -2706,8 +3002,16 @@ def ai_insight(force=False):
     cached = _insight.get(lang())
     if not force and cached and time.time() - cached["at"] < 3 * 3600:
         return cached
+    fresh = [dict(e, hours_ago=round((time.time() - e["t"]) / 3600, 1)) for e in events(6) if time.time() - e["t"] < 12 * 3600][:3]
+    rl = []
+    try:
+        rl = [{"device": c["name"], "ip": c["ip"], "still_limited": c["active"], "peak_per_min": c["peak_rpm"],
+               "top_domain": c["top"][0]["domain"] if c["top"] else "", "hours_ago": round((time.time() - c["start"]) / 3600, 1)}
+              for c in ratelimit_status()["clients"]]
+    except Exception:
+        pass
     data = {"overview": t_overview(), "top_blocked": t_top("blocked_domains", 8),
-            "top_clients": t_top("clients", 6), "recent_repairs": events(3)}
+            "top_clients": t_top("clients", 6), "recent_events": fresh, "rate_limited_last_24h": rl}
     r = ai_request([
         {"role": "system", "content": "You analyse a home network. Write 3 to 4 very short insights (one line each, "
                                       "each starting with a fitting emoji) about today's network and server state, "
@@ -2802,6 +3106,9 @@ READ_ONLY = {
     "notify": lambda b: notify_get(),
     "temp_allow": lambda b: temp_allow_list(),
     "device_detail": lambda b: device_detail(b.get("ip")),
+    "ratelimit": lambda b: ratelimit_status(),
+    "diag": lambda b: diag(),
+    "maint": lambda b: maint(),
 }
 MUTATING = {
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
@@ -2897,6 +3204,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global FTL
+    FTL = ftl_base()
+    log("Pi-hole API at", FTL)
     os.makedirs(CONF_DIR, exist_ok=True)
     if not os.path.exists(CONFIG_FILE):
         write_json(CONFIG_FILE, {"autofix": True, "services": [], "help": "Extra systemd services for the health page, "
@@ -2907,6 +3217,7 @@ def main():
     threading.Thread(target=schedule_loop, daemon=True).start()
     threading.Thread(target=netmon_loop, daemon=True).start()
     threading.Thread(target=focus_loop, daemon=True).start()
+    threading.Thread(target=ratelimit_loop, daemon=True).start()
     threading.Thread(target=https_renew_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=dns_handout_loop, daemon=True).start()

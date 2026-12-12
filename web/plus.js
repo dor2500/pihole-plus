@@ -324,7 +324,7 @@
       const b = e.target.closest("[data-act]");
       if (!b) return;
       if (b.dataset.act === "ai") openAI();
-      if (b.dataset.act === "power") openMenu(b, powerItems());
+      if (b.dataset.act === "power") openPower(b);
       if (b.dataset.act === "bell") openBell(b);
       if (b.dataset.act === "palette") openPalette();
       if (b.dataset.act === "theme") toggleTheme();
@@ -370,6 +370,7 @@
       try { await api("action", { action }); if (after) after(); else toast(T("בוצע ✓", "Done ✓"), "ok"); } catch (e) { toast(e.message, "err"); }
     };
     return [
+      { html: `<div class="pp-menu-info" data-pinfo><span class="pp-muted">${T("בודק מוכנות להפעלה מחדש…", "Checking reboot readiness…")}</span></div>` },
       { icon: "fa-rotate-right", label: T("הפעל מחדש את ה-DNS", "Restart DNS"), sub: T("האינטרנט נעצר לשנייה", "Internet pauses for a second"),
         run: () => run(T("להפעיל מחדש את ה-DNS?", "Restart DNS?"), T("שרת ה-DNS יופעל מחדש. האינטרנט ייעצר לשנייה-שתיים.", "The DNS server restarts; internet pauses for a second or two."), T("הפעל מחדש", "Restart"), "restart_dns") },
       { icon: "fa-list-check", label: T("עדכן רשימות חסימה", "Update blocklists"), sub: T("לוקח כדקה", "Takes about a minute"),
@@ -381,6 +382,21 @@
       { icon: "fa-power-off", label: T("כבה את השרת", "Shut down the server"), sub: T("האינטרנט בבית ייפסק עד שתדליק אותו", "No internet at home until you turn it on"), danger: true,
         run: () => run(T("לכבות את השרת?", "Shut down the server?"), T("האינטרנט בבית ייפסק לגמרי עד שתדליק את השרת ידנית.", "Internet at home stops completely until you switch the server back on by hand."), T("כבה", "Shut down"), "shutdown_server", true, () => waitForServer(T("השרת כבה. אפשר לסגור את הדף.", "The server is shutting down. You can close this page."), true)) },
     ];
+  }
+  function openPower(anchor) {
+    const m = openMenu(anchor, powerItems());
+    const box = m && m.querySelector("[data-pinfo]");
+    if (!box) return;
+    api("maint").then((x) => {
+      const lines = [];
+      if (x.busy) lines.push(`<b class="pp-warn-txt"><i class="fa-solid fa-hourglass-half"></i> ${T("עדכון מערכת רץ עכשיו – חכה שיסתיים לפני הפעלה מחדש", "A system update is running – wait before restarting")}</b>`);
+      if (x.dpkg_broken) lines.push(`<b class="pp-warn-txt"><i class="fa-solid fa-triangle-exclamation"></i> ${T("יש חבילות במצב לא תקין – הרץ 'בדוק ותקן' לפני הפעלה מחדש", "Some packages are half-installed – run Check & fix first")}</b>`);
+      if (x.reboot_required) lines.push(`<b><i class="fa-solid fa-circle-exclamation pp-accent-txt"></i> ${T("מומלץ להפעיל מחדש כדי להשלים עדכונים", "A restart is recommended to finish updates")}</b>${x.reboot_pkgs.length ? `<small dir="ltr">${esc(x.reboot_pkgs.slice(0, 4).join(", "))}${x.reboot_pkgs.length > 4 ? " +" + (x.reboot_pkgs.length - 4) : ""}</small>` : ""}`);
+      if (x.updates) lines.push(`<span>${T(`${x.updates} עדכוני מערכת ממתינים (מסך "בריאות השרת")`, `${x.updates} system updates waiting (Server health)`)}</span>`);
+      if (!lines.length) lines.push(`<span><i class="fa-solid fa-circle-check pp-ok"></i> ${T("הכל מעודכן, אין צורך בהפעלה מחדש", "Up to date, no restart needed")}</span>`);
+      lines.push(`<small class="pp-muted">${T("פועל כבר", "Up for")} ${dur(x.uptime)}</small>`);
+      box.innerHTML = lines.join("");
+    }).catch(() => { box.remove(); });
   }
   function waitForServer(text, noReturn) {
     const o = el(`<div class="pp-overlay pp-open pp-wait"><div class="pp-confirm"><div class="pp-spinner"></div><h4>${esc(text)}</h4><p class="pp-muted" data-s></p></div></div>`);
@@ -438,7 +454,7 @@
       ...pages.map(([icon, label, path]) => ({ icon, label, kind: T("דף", "Page"), run: () => { location.href = WEBHOME + path; } })),
       { icon: "fa-pause", label: T("השהה חסימה ל-5 דקות", "Pause blocking for 5 minutes"), kind: T("פעולה", "Action"), run: () => api("action", { action: "pause_blocking", minutes: 5 }).then(() => toast(T("החסימה מושהית", "Blocking paused"), "ok")) },
       { icon: "fa-play", label: T("הפעל חסימה", "Resume blocking"), kind: T("פעולה", "Action"), run: () => api("action", { action: "resume_blocking" }).then(() => toast(T("החסימה פעילה", "Blocking on"), "ok")) },
-      { icon: "fa-power-off", label: T("הפעלה מחדש וכיבוי…", "Restart & power…"), kind: T("פעולה", "Action"), run: () => openMenu($('#pp-nav [data-act="power"]'), powerItems()) },
+      { icon: "fa-power-off", label: T("הפעלה מחדש וכיבוי…", "Restart & power…"), kind: T("פעולה", "Action"), run: () => openPower($('#pp-nav [data-act="power"]')) },
       { icon: "fa-box-archive", label: T("גבה עכשיו", "Back up now"), kind: T("פעולה", "Action"), run: () => api("backup_now", {}).then(() => toast(T("הגיבוי נשמר ✓", "Backup saved ✓"), "ok")) },
       { icon: "fa-pause", label: T("השהה חסימה לשעה", "Pause blocking for 1 hour"), kind: T("פעולה", "Action"), run: () => api("action", { action: "pause_blocking", minutes: 60 }).then(() => toast(T("החסימה מושהית לשעה", "Blocking paused for an hour"), "ok")) },
       { icon: "fa-stethoscope", label: T("הרץ אבחון ותיקון", "Run diagnostics & repair"), kind: T("פעולה", "Action"), run: () => api("autofix_run", {}).then(() => { toast(T("האבחון הסתיים", "Diagnostics finished"), "ok"); openHealth(); }) },
@@ -507,12 +523,12 @@
           <button class="pp-btn pp-btn-primary" type="submit">${T("בדוק", "Check")}</button>
         </form>
         <div class="pp-quick">
-          <button class="pp-chip-btn" data-q="pause5"><i class="fa-solid fa-pause"></i> ${T("השהה חסימה 5 דק'", "Pause 5 min")}</button>
-          <button class="pp-chip-btn" data-q="pause30"><i class="fa-solid fa-pause"></i> ${T("30 דק'", "30 min")}</button>
-          <button class="pp-chip-btn" data-q="pause60"><i class="fa-solid fa-pause"></i> ${T("שעה", "1 hour")}</button>
+          <button class="pp-chip-btn" data-q="pause5" title="${T("השהה חסימה ל-5 דקות", "Pause blocking for 5 minutes")}"><i class="fa-solid fa-pause"></i> <span class="pp-q-long">${T("השהה חסימה", "Pause")}</span> ${T("5 דק'", "5 min")}</button>
+          <button class="pp-chip-btn" data-q="pause30" title="${T("השהה חסימה ל-30 דקות", "Pause blocking for 30 minutes")}"><i class="fa-solid fa-pause"></i> ${T("30 דק'", "30 min")}</button>
+          <button class="pp-chip-btn" data-q="pause60" title="${T("השהה חסימה לשעה", "Pause blocking for 1 hour")}"><i class="fa-solid fa-pause"></i> ${T("שעה", "1 hour")}</button>
           <button class="pp-chip-btn" data-q="resume"><i class="fa-solid fa-play"></i> ${T("הפעל חסימה", "Resume")}</button>
           <button class="pp-chip-btn" data-q="devices"><i class="fa-solid fa-mobile-screen-button"></i> ${T("מכשירים", "Devices")}</button>
-          <button class="pp-chip-btn" data-q="health"><i class="fa-solid fa-heart-pulse"></i> ${T("בריאות השרת", "Health")}</button>
+          <button class="pp-chip-btn" data-q="health"><i class="fa-solid fa-heart-pulse"></i> ${T("בריאות", "Health")}<span class="pp-q-long">${T(" השרת", "")}</span></button>
         </div>
       </div>
       <div class="pp-insight">
@@ -542,11 +558,13 @@
           ib.innerHTML = `<p class="pp-muted">${T("חבר את עוזר ה-AI (חינם) כדי לקבל כאן תובנות יומיות על הרשת.", "Connect the free AI assistant to get daily insights here.")}</p>
           <button class="pp-btn pp-btn-primary pp-btn-sm" data-setup>${T("חבר AI בחינם", "Connect AI for free")}</button>`;
           ib.querySelector("[data-setup]").addEventListener("click", openSettings);
-        } else ib.innerHTML = md(r.text || "");
+        } else ib.innerHTML = md(r.text || "") + (r.at ? `<div class="pp-insight-foot">${T("נכתב", "Written")} ${ago(r.at)} · ${T("המספרים החיים בשורת המצב", "live numbers in the status bar")}</div>` : "");
       } catch (err) { ib.innerHTML = `<p class="pp-muted">${esc(err.message)}</p>`; }
     };
     hero.querySelector(".pp-insight-refresh").addEventListener("click", () => loadInsight(true));
     loadInsight(false);
+    injectDiag(hero);
+    injectRateLimit(hero);
     injectCards(content);
     injectWeekly(content);
     offerBiometric(hero);
@@ -607,6 +625,109 @@
       e.target.disabled = true;
       if (await waRegister(defaultDeviceName())) card.remove(); else e.target.disabled = false;
     });
+  }
+
+  // ------------------------------------------------------------------ live diagnostics bar
+  function injectDiag(hero) {
+    if ($("#pp-diag")) return;
+    const bar = el(`<div id="pp-diag" class="pp-diagbar pp-no-tr" aria-label="${T("מצב חי", "Live status")}">
+      <div class="pp-dchip" title="${T("כמה זמן לוקח ל-Pi-hole לענות עכשיו", "How fast Pi-hole answers right now")}"><i class="fa-solid fa-bolt"></i><span>${T("תגובת DNS", "DNS reply")}</span><b data-k="local">–</b></div>
+      <div class="pp-dchip" title="${T("זמן תגובה ממוצע של ספקי ה-DNS ב-24 שעות", "Average upstream response, last 24h")}"><i class="fa-solid fa-cloud-arrow-up"></i><span>${T("ספקי DNS", "Upstreams")}</span><b data-k="avg">–</b><span class="pp-dots" data-k="ups"></span></div>
+      <div class="pp-dchip" title="${T("זיכרון שתופס שרת ה-DNS (pihole-FTL)", "Memory used by the DNS server (pihole-FTL)")}"><i class="fa-solid fa-memory"></i><span>FTL</span><b data-k="ftl">–</b></div>
+      <div class="pp-dchip" data-k="sysc"><i class="fa-solid fa-server"></i><span>${T("שרת", "Server")}</span><b data-k="sys" dir="ltr">–</b></div>
+    </div>`);
+    hero.after(bar);
+    const set = (k, v) => { const e = bar.querySelector(`[data-k="${k}"]`); if (e) e.innerHTML = v; };
+    const ms = (v) => (v == null ? "–" : `<span dir="ltr">${v < 10 ? v.toFixed(1) : Math.round(v)} ms</span>`);
+    async function load() {
+      if (document.hidden) return;
+      try {
+        const d = await api("diag");
+        set("local", ms(d.local_ms));
+        set("avg", ms(d.avg_ms));
+        set("ups", d.upstreams.map((u) => {
+          const ok = u.probe_ms != null;
+          return `<i class="pp-dot ${ok ? (u.probe_ms > 150 ? "warn" : "on") : "bad"}" title="${esc(u.addr)}${u.name ? " (" + esc(u.name) + ")" : ""}: ${ok ? Math.round(u.probe_ms) + " ms" : T("לא עונה", "not answering")} · ${fmtNum(u.count)} ${T("שאילתות", "queries")}"></i>`;
+        }).join(""));
+        set("ftl", d.ftl.rss ? `<span dir="ltr">${fmtBytes(d.ftl.rss)}</span>` : "–");
+        const sy = d.sys || {};
+        set("sys", `CPU ${sy.cpu ?? "–"}% · RAM ${sy.ram ?? "–"}%${sy.temp != null ? ` · ${Math.round(sy.temp)}°C` : ""}`);
+        const sc = bar.querySelector('[data-k="sysc"]');
+        sc.classList.toggle("pp-warn", (sy.ram || 0) >= 85 || (sy.swap || 0) >= 80 || (sy.temp || 0) >= 80);
+        sc.title = T(`Swap: ${sy.swap ?? 0}%`, `Swap: ${sy.swap ?? 0}%`);
+        const down = d.upstreams.filter((u) => u.probe_ms == null).length;
+        bar.classList.toggle("pp-diag-bad", d.local_ms == null || (d.upstreams.length && down === d.upstreams.length));
+      } catch (e) { /* keep last values */ }
+    }
+    load();
+    setInterval(load, 30000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+  }
+
+  // ------------------------------------------------------------------ rate-limit alert with one-click actions
+  function injectRateLimit(hero) {
+    const holder = el(`<div id="pp-rl" class="pp-no-tr"></div>`);
+    hero.parentNode.insertBefore(holder, hero);
+    const why = {
+      ptr_sweep: T("המכשיר סורק את כל הכתובות ברשת (בדיקות PTR הפוכות). זו התנהגות רגילה של טלוויזיות חכמות שמחפשות מכשירים – לא וירוס.",
+        "The device is scanning every address on the network (reverse PTR lookups). Smart TVs do this to find devices – it isn't malware."),
+      blocked_retry: T("המכשיר מנסה שוב ושוב להגיע לאתר חסום. ההגבלה מגינה על השרת; אפשר להשאיר את האתר חסום.",
+        "The device keeps retrying a blocked site. The limit protects the server; it's fine to keep the site blocked."),
+      burst: T("פרץ חריג של בקשות DNS. אם זה חוזר, כדאי לבדוק את המכשיר.", "An unusual burst of DNS requests. If it repeats, check the device."),
+    };
+    const key = (c) => `pp_rl_dismiss_${c.ip}_${c.start}`;
+    async function load() {
+      if (document.hidden) return;
+      let r;
+      try { r = await api("ratelimit"); } catch (e) { return; }
+      const list = r.clients.filter((c) => c.active || !store.get(key(c), "")).slice(0, 2);
+      holder.innerHTML = list.map((c) => {
+        // the domain worth acting on is the one doing the flooding; a network scan (PTR sweep) has none
+        const topDom = c.pattern !== "ptr_sweep" && c.top[0] && !/\.arpa$/.test(c.top[0].domain) ? c.top[0] : {};
+        const meta = [c.ip, c.mac, c.vendor].filter(Boolean).map(esc).join(" · ");
+        const when = c.active ? T(`התחיל ${ago(c.start)}`, `started ${ago(c.start)}`) : `${ago(c.start)} · ${T("נמשך", "lasted")} ${Math.max(1, Math.round((c.end - c.start) / 60))} ${T("דק'", "min")}`;
+        return `<div class="pp-rl ${c.active ? "pp-rl-on" : ""}" role="alert" data-ip="${esc(c.ip)}" data-start="${c.start}">
+          <div class="pp-rl-head"><span class="pp-rl-icon"><i class="fa-solid fa-gauge-high"></i></span>
+            <div class="pp-rl-title"><b>${c.active ? T("הגבלת קצב פעילה עכשיו", "Rate limiting active now") : T("הגבלת קצב הופעלה", "Rate limiting was triggered")}: ${esc(c.name)}</b>
+              <span class="pp-muted pp-small pp-rl-meta" dir="ltr">${meta}</span><span class="pp-muted pp-small">${when}</span></div>
+            <button class="pp-icon-btn pp-btn-xs" data-x aria-label="${T("הסתר", "Dismiss")}" title="${T("הסתר", "Dismiss")}"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="pp-rl-nums"><div><b>${fmtNum(c.peak_rpm)}</b><small>${T("שיא בקשות לדקה", "peak requests/min")}</small></div>
+            <div><b>${fmtNum(r.limit.count)}</b><small>${T(`המגבלה ל-${r.limit.interval} שנ'`, `limit per ${r.limit.interval}s`)}</small></div>
+            <div><b>${fmtNum(c.dropped)}</b><small>${T("בקשות שנדחו", "requests dropped")}</small></div></div>
+          <p class="pp-rl-why">${why[c.pattern] || why.burst}</p>
+          ${c.top.length ? `<div class="pp-rl-top">${c.top.slice(0, 4).map((t) => `<span class="pp-cat-chip ${t.blocked ? "pp-chip-blk" : ""}" dir="ltr">${esc(t.domain)} <small>×${fmtNum(t.count)}</small></span>`).join("")}</div>` : ""}
+          <div class="pp-rl-actions">
+            <a class="pp-btn pp-btn-ghost pp-btn-sm" href="${WEBHOME}queries?client_ip=${encodeURIComponent(c.ip)}"><i class="fa-solid fa-list"></i> ${T("שאילתות המכשיר", "Inspect queries")}</a>
+            ${topDom.domain ? (topDom.blocked
+              ? `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-allow="${esc(topDom.domain)}"><i class="fa-solid fa-clock"></i> ${T("פתח ל-10 דק'", "Allow 10 min")}</button>`
+              : `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-deny="${esc(topDom.domain)}"><i class="fa-solid fa-ban"></i> ${T("חסום", "Block")} <span dir="ltr">${esc(topDom.domain)}</span></button>`) : ""}
+            ${r.relaxed ? `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-restore><i class="fa-solid fa-rotate-left"></i> ${T(`החזר מגבלה (מורחבת עד ${new Date(r.relaxed.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })})`, `Restore limit (relaxed until ${new Date(r.relaxed.until * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })})`)}</button>`
+              : `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-relax><i class="fa-solid fa-sliders"></i> ${T("הרחב מגבלה לשעה", "Relax limit for 1 hour")}</button>`}
+          </div></div>`;
+      }).join("");
+    }
+    holder.addEventListener("click", async (e) => {
+      const card = e.target.closest(".pp-rl"); if (!card) return;
+      const c = { ip: card.dataset.ip, start: card.dataset.start };
+      const b = e.target.closest("button"); if (!b) return;
+      try {
+        if (b.hasAttribute("data-x")) { store.set(key(c), "1"); card.remove(); return; }
+        if (b.dataset.deny) {
+          if (!(await confirmBox(T("לחסום את האתר?", "Block this site?"), `${b.dataset.deny} ${T("ייחסם לכל המכשירים בבית.", "will be blocked for every device at home.")}`, T("חסום", "Block"), true))) return;
+          await api("action", { action: "deny_domain", domain: b.dataset.deny }); toast(T("האתר נחסם", "Site blocked"), "ok");
+        } else if (b.dataset.allow) {
+          await api("temp_allow_add", { domain: b.dataset.allow, minutes: 10 }); toast(T("פתוח ל-10 דקות", "Allowed for 10 minutes"), "ok");
+        } else if (b.hasAttribute("data-relax")) {
+          if (!(await confirmBox(T("להרחיב את הגבלת הקצב?", "Relax the rate limit?"), T("לשעה הקרובה מכשיר יוכל לשלוח הרבה יותר בקשות לפני שייחסם. אחר כך המגבלה חוזרת לבד.", "For the next hour devices can send many more requests before being limited. The limit then returns by itself."), T("הרחב לשעה", "Relax for 1 hour")))) return;
+          await api("action", { action: "ratelimit_relax", minutes: 60 }); toast(T("המגבלה הורחבה לשעה", "Limit relaxed for an hour"), "ok");
+        } else if (b.hasAttribute("data-restore")) {
+          await api("action", { action: "ratelimit_restore" }); toast(T("המגבלה חזרה לרגיל", "Limit restored"), "ok");
+        } else return;
+        load();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    load();
+    setInterval(load, 60000);
   }
 
   // ------------------------------------------------------------------ dashboard cards: internet, security, live
@@ -694,9 +815,16 @@
       if (!paused) loadLive();
     });
     loadNet(); loadSec(); loadLive();
-    setInterval(loadNet, 60000);
-    setInterval(loadSec, 300000);
+    let lastNet = Date.now(), lastSec = Date.now();
+    setInterval(() => { if (!document.hidden) { lastNet = Date.now(); loadNet(); } }, 60000);
+    setInterval(() => { if (!document.hidden) { lastSec = Date.now(); loadSec(); } }, 300000);
     setInterval(loadLive, 4000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) return;
+      loadLive();
+      if (Date.now() - lastNet > 60000) { lastNet = Date.now(); loadNet(); }
+      if (Date.now() - lastSec > 300000) { lastSec = Date.now(); loadSec(); }
+    });
   }
   // vertical bars; each value is [total, blocked]
   const fmtShort = (n) => new Intl.NumberFormat(HE ? "he-IL" : "en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
@@ -1474,5 +1602,5 @@
     if (m) { const t = TOOLS.find((x) => x.id === m[1]); if (t) t.open(); }
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openPower: () => openMenu($('#pp-nav [data-act="power"]'), powerItems()), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
+  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();

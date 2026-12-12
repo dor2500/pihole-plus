@@ -199,6 +199,22 @@ def plus_api(ep, body):
     if ep in ("schedules", "schedule_set", "schedule_delete"):
         return {"schedules": [{"id": "s1", "ip": "192.168.1.45", "name": "Kids tablet", "start": "21:30", "end": "07:00",
                                "days": [6, 0, 1, 2, 3], "enabled": True, "active": True}]}
+    if ep == "ratelimit":
+        now = int(time.time())
+        return {"limit": {"count": 3000, "interval": 60}, "relaxed": None, "clients": [{
+            "ip": "192.168.1.108", "name": "Living room TV" if LANG["v"] == "en" else "טלוויזיה בסלון", "mac": "b0:37:95:00:00:01",
+            "vendor": "LG Electronics", "start": now - 5400, "end": now - 5040, "active": False, "dropped": 8246, "peak_rpm": 1003,
+            "top": [{"domain": "1.1.168.192.in-addr.arpa", "count": 143, "blocked": False}, {"domain": "2.1.168.192.in-addr.arpa", "count": 91, "blocked": False},
+                    {"domain": "3.1.168.192.in-addr.arpa", "count": 77, "blocked": False}, {"domain": "il.ad.lgsmartad.com", "count": 22, "blocked": True}],
+            "types": [{"type": "PTR", "count": 3290}], "pattern": "ptr_sweep"}]}
+    if ep == "diag":
+        return {"local_ms": 0.4, "avg_ms": 48.2, "upstreams": [{"addr": "1.1.1.1", "name": "one.one.one.one", "count": 7015, "avg_ms": 57, "probe_ms": 9.8},
+                {"addr": "1.0.0.1", "name": "one.one.one.one", "count": 2952, "avg_ms": 31, "probe_ms": 10.2}, {"addr": "8.8.8.8", "name": "dns.google", "count": 1279, "avg_ms": None, "probe_ms": 14.1},
+                {"addr": "8.8.4.4", "name": "dns.google", "count": 1599, "avg_ms": 65, "probe_ms": 14.6}],
+                "ftl": {"rss": 316000000, "cpu": 0.4, "uptime": 290000, "qpm": 112}, "sys": {"cpu": 12, "ram": 23, "swap": 0, "temp": 47}}
+    if ep == "maint":
+        return {"updates": 27, "packages": [], "reboot_required": True, "reboot_pkgs": ["libc6", "linux-image-6.8.0-90-generic", "libstdc++6", "tailscale", "systemd"],
+                "dpkg_broken": False, "dpkg_audit": "", "busy": False, "uptime": 677000}
     if ep in ("action", "set_name", "autofix_run", "autofix_set", "power"):
         return {"status": "ok"}
     if ep == "ai_test":
