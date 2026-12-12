@@ -1,0 +1,20 @@
+[Unit]
+Description=Pi-hole Plus: mute and skip YouTube ads on TVs (iSponsorBlockTV)
+After=network-online.target pihole-FTL.service
+Wants=network-online.target
+ConditionPathExists=/opt/isponsorblocktv/bin/iSponsorBlockTV
+
+[Service]
+User=isponsorblock
+ExecStart=/opt/isponsorblocktv/bin/iSponsorBlockTV --data /var/lib/isponsorblocktv start
+Restart=always
+RestartSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/isponsorblocktv
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

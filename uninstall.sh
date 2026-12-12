@@ -13,10 +13,16 @@ if [ -s /etc/pihole-plus/state.json ] && systemctl is-active --quiet pihole-plus
     curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "Content-Type: application/json" \
       -d "{\"action\":\"unblock_device\",\"ip\":\"$ip\"}" http://127.0.0.1:8095/action >/dev/null || true
   done
+  # devices whose YouTube goes through the ad remover: send them back to YouTube itself
+  for mac in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("youtube_web",[])))'); do
+    curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "X-Orig-Method: POST" -H "Content-Type: application/json" \
+      -d "{\"mac\":\"$mac\",\"on\":false}" http://127.0.0.1:8095/youtube_web_set >/dev/null || true
+  done
 fi
 
-systemctl disable --now pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer 2>/dev/null || true
-rm -f /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
+systemctl disable --now pihole-plus-youtube.service pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer 2>/dev/null || true
+rm -rf /opt/isponsorblocktv /var/lib/isponsorblocktv; userdel isponsorblock 2>/dev/null || true
+rm -f /etc/systemd/system/pihole-plus-youtube.service /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
       /etc/systemd/system/pihole-plus-apply.path /etc/systemd/system/pihole-plus-apply.timer
 systemctl daemon-reload
 rm -f /etc/apt/apt.conf.d/99pihole-plus

@@ -818,3 +818,4 @@ html.pp-he .pp-rl-meta { text-align: right; }
 .pp-req-note { font-size: 13px; color: var(--pp-text-2); }
 .pp-req .pp-row { flex-wrap: wrap; gap: 6px; }
 .pp-req .pp-badge { margin-inline-start: auto; min-width: 22px; padding: 1px 7px; border-radius: 99px; background: var(--pp-accent); color: #fff; font-size: 12px; font-weight: 700; text-align: center; }
+.pp-youtube .pp-row { margin: 10px 0; }

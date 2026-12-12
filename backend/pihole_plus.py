@@ -11,7 +11,9 @@ internet cut-off (through a Pi-hole group), domain check, server health, updates
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -47,7 +49,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -88,6 +90,7 @@ AUTO_ORDER = ["gemini", "groq", "cerebras", "mistral", "openrouter", "github", "
 # Services shown on the health page when they exist on this machine.
 KNOWN_SERVICES = [
     ("pihole-FTL", "Pi-hole (DNS)", "Pi-hole (DNS)"), ("pihole-plus", "Pi-hole Plus", "Pi-hole Plus"),
+    ("pihole-plus-youtube", "פרסומות יוטיוב בטלוויזיה", "YouTube ads on TVs"),
     ("unbound", "Unbound DNS", "Unbound DNS"), ("cloudflared", "Cloudflared", "Cloudflared"),
     ("plexmediaserver", "Plex", "Plex"), ("jellyfin", "Jellyfin", "Jellyfin"), ("emby-server", "Emby", "Emby"),
     ("smbd", "שיתוף קבצים (Samba)", "File sharing (Samba)"), ("nfs-server", "NFS", "NFS"),
@@ -2454,11 +2457,12 @@ def wa_status(body):
         crypto_ok = True
     except Exception:
         crypto_ok = False
-    return {"available": crypto_ok, "keys": [{"id": k["id"], "name": k["name"], "rp": k["rp"], "created": k["created"],
+    return {"available": crypto_ok, "enabled": bio_on(), "keys": [{"id": k["id"], "name": k["name"], "rp": k["rp"], "created": k["created"],
                                               "last_used": k.get("last_used", 0)} for k in keys], "https": https_status()}
 
 
 def wa_reg_begin(body):
+    _need_bio()
     rp, origin = (body.get("rp") or "").lower(), body.get("origin") or ""
     ch = _wa_new_challenge("reg", rp, origin)
     existing = [{"type": "public-key", "id": k["id"]} for k in _passkeys()["keys"] if k["rp"] == rp]
@@ -2490,6 +2494,27 @@ def wa_reg_finish(body):
     _save_passkeys(store)
     af_log(f"נוסף מכשיר לכניסה ביומטרית: {body.get('name') or ''}", f"Biometric login added for: {body.get('name') or ''}", kind="power")
     return wa_status({"rp": ent["rp"]})
+
+
+def bio_on():
+    """Fingerprint / Face ID login can be switched off in the settings (config.json "bio_login": false)."""
+    return read_json(CONFIG_FILE, {}).get("bio_login", True) is not False
+
+
+def _need_bio():
+    if not bio_on():
+        raise ApiError(L("כניסה עם טביעת אצבע כבויה", "Fingerprint login is switched off"))
+
+
+def wa_enable(body):
+    c = read_json(CONFIG_FILE, {})
+    c["bio_login"] = bool(body.get("on"))
+    write_json(CONFIG_FILE, c, 0o644)
+    if c["bio_login"]:
+        af_log("כניסה עם טביעת אצבע הופעלה", "Fingerprint login switched on", kind="power")
+    else:
+        af_log("כניסה עם טביעת אצבע כובתה", "Fingerprint login switched off", kind="power")
+    return {"ok": True, "enabled": c["bio_login"]}
 
 
 def wa_delete(body):
@@ -2532,9 +2557,11 @@ def wa_login_begin(body):
     secure = read_json(CONFIG_FILE, {}).get("https_domain", "")
     if secure and rp != secure:
         # opened at the plain address (e.g. http://192.168.1.10): point the login page to the secure name
-        return {"none": True, "https_url": f"https://{secure}/admin/login",
-                "has_keys": any(k["rp"] == secure for k in _passkeys()["keys"]),
+        return {"none": True, "off": not bio_on(), "https_url": f"https://{secure}/admin/login",
+                "has_keys": bio_on() and any(k["rp"] == secure for k in _passkeys()["keys"]),
                 "auto": _client_resolves_secure(getattr(_tl, "client", ""))}
+    if not bio_on():
+        return {"none": True, "off": True}
     if not keys:
         return {"none": True}
     ch = _wa_new_challenge("login", rp, origin)
@@ -2556,6 +2583,7 @@ def _verify_sig(k, data, sig):
 
 
 def wa_login_finish(body):
+    _need_bio()
     cdj = unb64u(body["clientDataJSON"])
     ent = _wa_take_challenge(cdj, "login")
     store = _passkeys()
@@ -3272,6 +3300,205 @@ def ai_test(body=None):
 
 
 # --------------------------------------------------------------------------- HTTP
+# --------------------------------------------------------------------------- YouTube ads
+# Ads come from the same servers as the videos, so DNS alone can't block them. Two ways around that:
+#  * TVs: iSponsorBlockTV (its own user + Python environment) joins the TV's YouTube app, mutes ads and presses "Skip".
+#  * Browsers: a proxy on this server that takes the ad list out of YouTube's pages. It needs a home certificate on the
+#    device, so it is offered only where such a proxy exists (config.json "youtube_proxy": true) and per device.
+YT_ENV, YT_DATA, YT_UNIT, YT_USER = "/opt/isponsorblocktv", "/var/lib/isponsorblocktv", "pihole-plus-youtube", "isponsorblock"
+YT_VERSION = "2.11.0"
+YT_GROUP, YT_COMMENT = "pihole-plus-youtube-browser", "pihole-plus: YouTube in the browser through the ad remover"
+MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+_yt_job = {"kind": "", "running": False, "error": "", "msg": ""}
+_yt_lock = threading.Lock()
+
+
+def _yt_conf():
+    return read_json(f"{YT_DATA}/config.json", {})
+
+
+def _yt_save(c):
+    path = f"{YT_DATA}/config.json"
+    write_json(path, c, 0o640)
+    shutil.chown(path, YT_USER, YT_USER)
+    if c.get("devices"):
+        subprocess.run(["systemctl", "enable", YT_UNIT], capture_output=True, timeout=30)
+        subprocess.run(["systemctl", "restart", YT_UNIT], capture_output=True, timeout=60)
+    else:
+        subprocess.run(["systemctl", "disable", "--now", YT_UNIT], capture_output=True, timeout=60)
+
+
+def _yt_id(screen_id):
+    return hashlib.sha256(screen_id.encode()).hexdigest()[:12]  # the real id lets anyone control the TV: never sent out
+
+
+def youtube_status():
+    installed = os.path.exists(f"{YT_ENV}/bin/iSponsorBlockTV")
+    active = installed and subprocess.run(["systemctl", "is-active", YT_UNIT], capture_output=True, text=True).stdout.strip() == "active"
+    web = load_state().get("youtube_web", [])
+    cfg = read_json(CONFIG_FILE, {})
+    return {"installed": installed, "active": active, "job": dict(_yt_job),
+            "tvs": [{"id": _yt_id(d["screen_id"]), "name": d.get("name") or "YouTube"} for d in _yt_conf().get("devices", [])],
+            "web": {"available": bool(cfg.get("youtube_proxy")), "macs": web}}
+
+
+def _yt_run(kind, fn):
+    with _yt_lock:
+        if _yt_job["running"]:
+            raise ApiError(L("כבר רצה פעולה, חכה רגע", "Something is already running, wait a moment"))
+        _yt_job.update(kind=kind, running=True, error="", msg="")
+    ui = lang()
+
+    def work():
+        _tl.lang = ui
+        try:
+            _yt_job["msg"] = fn() or ""
+        except ApiError as e:
+            _yt_job["error"] = str(e)
+        except Exception as e:
+            log("youtube", kind, "failed:", repr(e))
+            _yt_job["error"] = L("הפעולה נכשלה", "It failed") + ": " + str(e)[:160]
+        finally:
+            _yt_job["running"] = False
+    threading.Thread(target=work, daemon=True).start()
+    return youtube_status()
+
+
+def _yt_install():
+    def sh(*cmd, timeout=600):
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if r.returncode:
+            raise ApiError((r.stderr or r.stdout).strip()[-200:])
+    if sys.version_info < (3, 11):
+        raise ApiError(L("צריך Python 3.11 ומעלה בשרת", "The server needs Python 3.11 or newer"))
+    if subprocess.run(["python3", "-c", "import ensurepip"], capture_output=True).returncode:
+        sh("apt-get", "install", "-y", "-qq", "python3-venv")
+    if subprocess.run(["id", YT_USER], capture_output=True).returncode:
+        sh("useradd", "--system", "--user-group", "--home-dir", YT_DATA, "--shell", "/usr/sbin/nologin", YT_USER)
+    sh("install", "-d", "-o", YT_USER, "-g", YT_USER, "-m", "750", YT_DATA)
+    sh("python3", "-m", "venv", YT_ENV)
+    sh(f"{YT_ENV}/bin/pip", "install", "-q", f"isponsorblocktv=={YT_VERSION}")
+    if not _yt_conf():
+        _yt_save({"devices": [], "skip_categories": ["sponsor"], "skip_count_tracking": False, "mute_ads": True, "skip_ads": True,
+                  "minimum_skip_length": 1, "auto_play": True, "join_name": "Pi-hole Plus", "apikey": "", "channel_whitelist": [],
+                  "use_proxy": False})
+    af_log("הותקנה חסימת פרסומות יוטיוב לטלוויזיות", "YouTube ad skipping for TVs installed", kind="action")
+    return L("הותקן ✓", "Installed ✓")
+
+
+def _yt_find(*args):
+    r = subprocess.run([f"{YT_ENV}/bin/python", "/opt/pihole-plus/backend/youtube_tv.py", *args], capture_output=True, text=True, timeout=90)
+    line = next((x for x in r.stdout.splitlines() if x.startswith("RESULT ")), None)
+    if line is None:
+        log("youtube helper:", (r.stderr or r.stdout)[-400:])
+        raise ApiError(L("החיפוש נכשל", "The search failed"))
+    return json.loads(line[7:])
+
+
+def _yt_add(found, name=""):
+    c = _yt_conf()
+    known = {d["screen_id"] for d in c.get("devices", [])}
+    new = [d for d in found if d["screen_id"] not in known]
+    for d in new:
+        c.setdefault("devices", []).append({"screen_id": d["screen_id"], "name": (name or d["name"])[:40], "offset": 0})
+    if new:
+        _yt_save(c)
+    return new
+
+
+def youtube_scan(body):
+    def work():
+        new = _yt_add(_yt_find("scan"))
+        return (L("נוספו: ", "Added: ") + ", ".join(d["name"] for d in new)) if new else \
+            L("לא נמצאה טלוויזיה חדשה. פתח את יוטיוב בטלוויזיה ונסה שוב, או הוסף עם קוד.", "No new TV found. Open YouTube on the TV and try again, or add it with a code.")
+    return _yt_run("scan", work)
+
+
+def youtube_add(body):
+    code = re.sub(r"\D", "", str(body.get("code") or ""))
+    if len(code) != 12:
+        raise ApiError(L("הקוד צריך להיות 12 ספרות", "The code has 12 digits"))
+    name = str(body.get("name") or "").strip()[:40]
+
+    def work():
+        found = _yt_find("add", code)
+        if not found:
+            raise ApiError(L("הקוד לא התקבל. הוצא קוד חדש בטלוויזיה ונסה שוב.", "The code was not accepted. Get a new code on the TV and try again."))
+        _yt_add(found, name)
+        return L("הטלוויזיה חוברה ✓", "TV connected ✓")
+    return _yt_run("add", work)
+
+
+def youtube_remove(body):
+    c = _yt_conf()
+    c["devices"] = [d for d in c.get("devices", []) if _yt_id(d["screen_id"]) != body.get("id")]
+    _yt_save(c)
+    return youtube_status()
+
+
+def _ensure_youtube_group():
+    ip = lan_ip()
+    if not ip:
+        raise ApiError(L("לא נמצאה כתובת השרת ברשת", "The server's home address was not found"))
+    gid = next((g["id"] for g in all_groups() if g["name"] == YT_GROUP), None)
+    if gid is None:
+        gid = ftl.call("POST", "/groups", {"name": YT_GROUP, "enabled": True, "comment": "Managed by Pi-hole Plus, do not add devices by hand: without the home certificate (TVs, apps) YouTube stops opening"})["groups"][0]["id"]
+    # the home IPv6 address too (fd..., it stays the same); without it IPv6 devices get an unusable "::"
+    v6 = sorted(a for a in own_ips() if a.lower().startswith("fd") and not a.lower().startswith("fd7a:115c:a1e0"))
+    old = next((d["domain"] for d in ftl.call("GET", "/domains/deny/regex").get("domains", []) if d.get("comment") == YT_COMMENT), "")
+    keep = next((a for a in v6 if old.endswith("reply=" + a)), v6[0] if v6 else "")
+    want = rf"^(www|m)\.youtube\.com$;reply={ip}" + (f";reply={keep}" if keep else "")
+    mine = [d for d in ftl.call("GET", "/domains/deny/regex").get("domains", []) if d.get("comment") == YT_COMMENT]
+    for d in mine:
+        if d["domain"] != want or d.get("groups") != [gid]:
+            ftl.call("DELETE", "/domains/deny/regex/" + q(d["domain"]))
+    if not any(d["domain"] == want and d.get("groups") == [gid] for d in mine):
+        ftl.call("POST", "/domains/deny/regex", {"domain": want, "comment": YT_COMMENT, "groups": [gid], "enabled": True})
+    return gid
+
+
+def youtube_web_set(body):
+    """Sends one device's www.youtube.com to the ad remover (by MAC, so a new IP doesn't matter)."""
+    mac, on = str(body.get("mac") or "").lower(), bool(body.get("on"))
+    if not MAC_RE.match(mac):
+        raise ApiError(L("מזהה מכשיר לא תקין", "Invalid device id"))
+    if on and not read_json(CONFIG_FILE, {}).get("youtube_proxy"):
+        raise ApiError(L("לא זמין בשרת הזה", "Not available on this server"))
+    if on:
+        d = next((d for d in devices()["devices"] if str(d.get("mac") or "").lower() == mac), {})
+        if re.search(r"\blg\b|lge|webos|\btv\b|טלוויזיה|roku|chromecast|bravia|playstation|xbox|nintendo", f"{d.get('vendor') or ''} {d.get('name') or ''}".lower()):
+            raise ApiError(L("בטלוויזיות וקונסולות זה ימנע מיוטיוב להיפתח. חבר אותן בחלק של הטלוויזיות, למעלה.",
+                             "On TVs and consoles this would stop YouTube from opening. Connect them in the TV section above."))
+    with state_lock:
+        gid = _ensure_youtube_group()
+        c = find_client(mac)
+        groups = [g for g in (c["groups"] if c else [0]) if g != gid] + ([gid] if on else [])
+        if c and not on and (c.get("comment") or "") == YT_COMMENT:
+            ftl.call("DELETE", "/clients/" + q(c["client"]))  # the entry was made only for this
+        elif c:
+            ftl.call("PUT", "/clients/" + q(c["client"]), {"groups": groups, "comment": c.get("comment") or ""})
+        elif on:
+            ftl.call("POST", "/clients", {"client": mac, "groups": groups, "comment": YT_COMMENT})
+        st = load_state()
+        st["youtube_web"] = [m for m in st.get("youtube_web", []) if m != mac] + ([mac] if on else [])
+        save_state(st)
+    return youtube_status()
+
+
+def youtube_client(ip):
+    """Asked by the proxy: may this address use the ad remover? Not while the device is cut off or in homework mode."""
+    ip = str(ip or "").replace("::ffff:", "")
+    st = load_state()
+    if not IP_RE.match(ip) or not st.get("youtube_web"):
+        return {"on": False}
+    out = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout
+    pairs = [(x.split()[0], x.split("lladdr ")[1].split()[0].lower()) for x in out.splitlines() if "lladdr " in x]
+    mac = next((m for a, m in pairs if a == ip), "")
+    ips = {a for a, m in pairs if m == mac} | {ip}
+    busy = any(a in st.get("blocked", {}) or a in st.get("focus", {}) for a in ips)
+    return {"on": mac in st["youtube_web"] and not busy}
+
+
 READ_ONLY = {
     "ping": lambda b: {"ok": True, "version": VERSION},
     "health": lambda b: health(),
@@ -3296,6 +3523,8 @@ READ_ONLY = {
     "unblock_requests": lambda b: unblock_requests(),
     "ha_summary": lambda b: ha_summary(),
     "plus_update": lambda b: plus_update_check(False),
+    "youtube": lambda b: youtube_status(),
+    "youtube_client": lambda b: youtube_client(b.get("ip")),
     "diag": lambda b: diag(),
     "maint": lambda b: maint(),
 }
@@ -3316,6 +3545,12 @@ MUTATING = {
     "wa_reg_begin": wa_reg_begin,
     "wa_reg_finish": wa_reg_finish,
     "wa_delete": wa_delete,
+    "wa_enable": wa_enable,
+    "youtube_install": lambda b: _yt_run("install", _yt_install),
+    "youtube_scan": youtube_scan,
+    "youtube_add": youtube_add,
+    "youtube_remove": youtube_remove,
+    "youtube_web_set": youtube_web_set,
     "https_setup": https_setup,
     "client_diag": client_diag,
     "backup_now": lambda b: backup_now("manual"),

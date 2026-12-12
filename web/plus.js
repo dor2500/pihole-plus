@@ -202,10 +202,26 @@
     try { uvpa = window.PublicKeyCredential ? await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() : false; } catch (e) { uvpa = "err"; }
     return { page, host: location.hostname, secure: window.isSecureContext, pk: !!window.PublicKeyCredential, uvpa, ua: navigator.userAgent };
   }
+  const reachSecure = (host) => new Promise((res) => {
+    const img = new Image(); const t = setTimeout(() => res(false), 2500);
+    img.onload = () => { clearTimeout(t); res(true); }; img.onerror = () => { clearTimeout(t); res(false); };
+    img.src = `https://${host}/admin/img/logo.svg?pp=${Date.now()}`;
+  });
+  // http:// is always "Not secure" in the browser. Move to https:// on the same address, only when this device trusts
+  // the server's certificate (the logo loads without an error), so nobody lands on a certificate warning.
+  async function upgradeHttps() {
+    if (location.protocol !== "http:" || location.port) return false;
+    let stay = /[?&]pp_stay=1/.test(location.search); // ?pp_stay=1 keeps http in this tab
+    try { if (stay) sessionStorage.setItem("pp_stay", "1"); else stay = !!sessionStorage.getItem("pp_stay"); } catch (e) { /* ignore */ }
+    if (stay || !(await reachSecure(location.hostname))) return false;
+    location.replace("https:" + location.href.slice(5));
+    return true;
+  }
   // The fingerprint button sits right on the login screen, above the password
   async function initBioLogin() {
     const form = $("#loginform");
     if (!form) return;
+    if (await upgradeHttps()) return;
     const diag = await clientDiag("login");
     let opts;
     try { opts = await waHook("begin", { rp: location.hostname, origin: location.origin, diag }); } catch (e) { return; }
@@ -219,7 +235,7 @@
     };
     const fpBtn = (label, sub) => el(`<button type="button" class="pp-bio-btn"><i class="fa-solid fa-fingerprint"></i><span>${label}${sub ? `<small>${sub}</small>` : ""}</span></button>`);
     // 1. plain address (e.g. http://192.168.1.10): biometrics live on the secure name, which Pi-hole points to this server
-    if (opts && opts.https_url) {
+    if (opts && opts.https_url && !opts.off) {
       const b = fpBtn(opts.has_keys ? T("כניסה עם טביעת אצבע / זיהוי פנים", "Sign in with fingerprint / Face ID")
                                     : T("הגדר כניסה עם טביעת אצבע", "Set up fingerprint login"),
                       opts.has_keys ? "" : T("פעם ראשונה: עובר לכתובת המאובטחת", "First time: moves to the secure address"));
@@ -227,12 +243,7 @@
       const w = place(b);
       // does this device reach the secure name (Pi-hole DNS answers it with this server's home address, or
       // Tailscale)? Load the logo from there; only then jump straight to the fingerprint prompt
-      const reach = () => new Promise((res) => {
-        const img = new Image(); const t = setTimeout(() => res(false), 2500);
-        img.onload = () => { clearTimeout(t); res(true); }; img.onerror = () => { clearTimeout(t); res(false); };
-        img.src = new URL("/admin/img/logo.svg?pp=" + Date.now(), opts.https_url).href;
-      });
-      if (await reach()) {
+      if (await reachSecure(new URL(opts.https_url).hostname)) {
         if (opts.has_keys && !qs.get("pp_stay")) {
           const stay = el(`<a href="?pp_stay=1" class="pp-bio-stay">${T("עובר לטביעת אצבע… הישאר עם סיסמה", "Opening fingerprint… stay with password")}</a>`);
           w.insertBefore(stay, w.lastChild);
@@ -245,6 +256,7 @@
       }
       return;
     }
+    if (opts && opts.off) return; // fingerprint login is switched off in the settings
     // 2. secure address but this browser can't do passkeys (e.g. an in-app browser)
     if (!waSupported()) {
       if (window.isSecureContext && !/^[\d.]+$/.test(location.hostname)) {
@@ -292,6 +304,7 @@
     { id: "ai", icon: "fa-wand-magic-sparkles", he: "עוזר AI", en: "AI assistant", open: openAI },
     { id: "check", icon: "fa-magnifying-glass-chart", he: "למה האתר חסום?", en: "Why is it blocked?", open: () => openCheck() },
     { id: "devices", icon: "fa-mobile-screen-button", he: "מכשירים בבית", en: "Home devices", open: openDevices },
+    { id: "youtube", icon: "fa-tv", he: "יוטיוב בלי פרסומות", en: "YouTube without ads", open: openYouTube },
     { id: "health", icon: "fa-heart-pulse", he: "בריאות השרת", en: "Server health", open: openHealth },
     { id: "settings", icon: "fa-sliders", he: "הגדרות Pi-hole Plus", en: "Pi-hole Plus settings", open: openSettings },
   ];
@@ -594,9 +607,10 @@
     let wanted = false;
     try { wanted = !!sessionStorage.getItem("pp_bio_setup"); sessionStorage.removeItem("pp_bio_setup"); } catch (e) { /* ignore */ }
     api("client_diag", await clientDiag("dashboard")).catch(() => {});
-    try { if (!wanted && localStorage.getItem("pp_bio_skip_" + location.hostname)) return; } catch (e) { /* ignore */ }
     let st;
     try { st = await api("wa_status", { rp: location.hostname }); } catch (e) { return; }
+    if (st.enabled === false) return; // fingerprint login is switched off in the settings
+    try { if (!wanted && localStorage.getItem("pp_bio_skip_" + location.hostname)) return; } catch (e) { /* ignore */ }
     if (!waSupported() && window.isSecureContext && st.https && st.https.configured === location.hostname) {
       const card = el(`<div class="pp-bio-offer pp-no-tr"><i class="fa-solid fa-circle-info"></i><div><b>${T("הדפדפן הזה לא תומך בטביעת אצבע", "This browser can't do fingerprint login")}</b>
         <span class="pp-muted pp-small">${T("פתח את הכתובת הזו ב-Chrome (לא מתוך וואטסאפ / ג'ימייל) ונסה שוב.", "Open this address in Chrome (not inside WhatsApp / Gmail) and try again.")}</span></div></div>`);
@@ -1580,6 +1594,67 @@
     load();
   }
 
+  // ------------------------------------------------------------------ YouTube ads
+  function openYouTube() {
+    const c = el(`<div class="pp-settings pp-youtube pp-no-tr"><div class="pp-skeleton tall"></div></div>`);
+    openPanel("youtube", T("יוטיוב בלי פרסומות", "YouTube without ads"), "fa-tv", c);
+    let timer = 0;
+    const call = async (ep, data) => { try { render(await api(ep, data)); } catch (e) { toast(e.message, "err"); load(); } };
+    async function load() { try { render(await api("youtube")); } catch (e) { c.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; } }
+    function render(s) {
+      clearTimeout(timer);
+      if (!c.isConnected) return;
+      const busy = s.job.running, code = c.querySelector("[data-code]") ? c.querySelector("[data-code]").value : "";
+      c.innerHTML = `<p class="pp-muted pp-small">${T("יוטיוב שולח את הפרסומות מאותם שרתים של הסרטונים, לכן חסימת DNS לבדה לא מספיקה. כאן יש דרכים אחרות.", "YouTube sends ads from the same servers as the videos, so DNS blocking alone can't stop them. These are other ways.")}</p>
+        <section><h5>${T("טלוויזיות וקונסולות", "TVs and consoles")}</h5>
+        <p class="pp-small">${T("השרת משתיק פרסומות ולוחץ \"דלג\" ברגע שאפשר, ומדלג על קטעי חסות בסרטונים. פרסומת שאי אפשר לדלג עליה תוצג בלי קול.", "The server mutes ads, presses \"Skip\" as soon as it can, and skips sponsor segments. Ads that can't be skipped play muted.")}</p>
+        <div data-tv></div></section>${s.web.available ? `<section><h5>${T("מחשבים וטלפונים, בדפדפן", "Computers and phones, in the browser")}</h5>
+        <p class="pp-small">${T("השרת מוחק את הפרסומות מדפי יוטיוב בלי תוסף. לפעמים הסרטון מתחיל אחרי המתנה של כמה שניות. לא עובד באפליקציית יוטיוב.", "The server removes the ads from YouTube's pages, without an extension. Videos sometimes start after a wait of some seconds. Doesn't work in the YouTube app.")}</p>
+        <p class="pp-small"><b>${T("לפני שמפעילים:", "Before turning it on:")}</b> ${T("במכשיר חייבת להיות מותקנת תעודת הבית, אחרת יוטיוב לא ייפתח בו.", "The device must have the home certificate, or YouTube won't open on it.")} <a href="/ca" target="_blank" rel="noopener">${T("להתקנת התעודה", "Install the certificate")}</a>. ${T("כשזה פעיל, השרת רואה את דפי יוטיוב של המכשיר, כולל ההתחברות לחשבון. הוא לא שומר אותם. הפעל רק במכשירים שלך או של מי שהסכים.", "While on, the server sees this device's YouTube pages, including the account login. It doesn't store them. Turn it on only for your devices or with the owner's consent.")}</p>
+        <div data-web><div class="pp-skeleton"></div></div></section>` : ""}`;
+      const tv = c.querySelector("[data-tv]");
+      if (!s.installed) {
+        tv.appendChild(el(`<div class="pp-maint-row"><div><b>iSponsorBlockTV</b><span class="pp-muted pp-small">${T("תוכנת קוד פתוח חיצונית, תותקן בשרת", "Third-party open-source software, installed on the server")}</span></div><button class="pp-btn pp-btn-primary pp-btn-sm" data-do="youtube_install" ${busy ? "disabled" : ""}>${busy ? T("מתקין…", "Installing…") : T("התקן", "Install")}</button></div>`));
+      } else {
+        for (const d of s.tvs) {
+          const r = el(`<div class="pp-maint-row"><div><b><i class="fa-solid fa-tv"></i> ${esc(d.name)}</b><span class="pp-muted pp-small">${s.active ? T("פעיל", "On") : T("השירות לא פועל", "The service is not running")}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm">${T("הסר", "Remove")}</button></div>`);
+          r.querySelector("button").addEventListener("click", async () => { if (await confirmBox(T("להסיר את הטלוויזיה?", "Remove this TV?"), d.name, T("הסר", "Remove"), true)) call("youtube_remove", { id: d.id }); });
+          tv.appendChild(r);
+        }
+        if (!s.tvs.length) tv.appendChild(el(`<p class="pp-muted">${T("עוד אין טלוויזיות מחוברות.", "No TVs connected yet.")}</p>`));
+        tv.appendChild(el(`<div class="pp-row"><button class="pp-btn pp-btn-primary pp-btn-sm" data-do="youtube_scan" ${busy ? "disabled" : ""}><i class="fa-solid fa-magnifying-glass"></i> ${busy && s.job.kind === "scan" ? T("מחפש, כחצי דקה…", "Searching, about half a minute…") : T("חפש טלוויזיות שיוטיוב פתוח בהן", "Find TVs with YouTube open")}</button></div>`));
+        const f = el(`<form class="pp-row"><input class="pp-input" data-code inputmode="numeric" maxlength="20" dir="ltr" placeholder="${T("קוד מהטלוויזיה (12 ספרות)", "Code from the TV (12 digits)")}" aria-label="${T("קוד מהטלוויזיה", "Code from the TV")}"><button class="pp-btn pp-btn-ghost pp-btn-sm" ${busy ? "disabled" : ""}>${T("הוסף עם קוד", "Add with code")}</button></form>`);
+        f.querySelector("input").value = code;
+        f.addEventListener("submit", (e) => { e.preventDefault(); const v = f.querySelector("input").value; f.querySelector("input").value = ""; call("youtube_add", { code: v }); });
+        tv.appendChild(f);
+        tv.appendChild(el(`<p class="pp-muted pp-small">${T("הקוד נמצא ביוטיוב בטלוויזיה: הגדרות ← קישור באמצעות קוד טלוויזיה.", "The code is in YouTube on the TV: Settings > Link with TV code.")}</p>`));
+      }
+      if (!busy && (s.job.error || s.job.msg)) tv.appendChild(el(`<p class="${s.job.error ? "pp-err" : "pp-small"}">${esc(s.job.error || s.job.msg)}</p>`));
+      c.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", () => { b.disabled = true; call(b.dataset.do, {}); }));
+      if (s.web.available) webList(c.querySelector("[data-web]"), s.web.macs);
+      if (busy) timer = setTimeout(load, 2500);
+    }
+    let devs = null;
+    async function webList(box, macs) {
+      try { devs = devs || (await api("devices")).devices; } catch (e) { box.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; return; }
+      box.innerHTML = "";
+      // no browser to clean on TVs, consoles, printers and gadgets (still listed if already on)
+      const list = devs.filter((d) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(d.mac) && (macs.includes(d.mac.toLowerCase()) || /mobile|phone|tablet|laptop|desktop|computer|question|circle/.test(devIcon(d)))).sort((a, b) => macs.includes(b.mac.toLowerCase()) - macs.includes(a.mac.toLowerCase()));
+      for (const d of list) {
+        const on = macs.includes(d.mac.toLowerCase()), name = d.name || d.vendor || d.ip;
+        const r = el(`<div class="pp-maint-row"><div><b><i class="fa-solid ${devIcon(d)}"></i> ${esc(name)}</b><span class="pp-muted pp-small" dir="ltr">${esc(d.ip)}</span></div><label class="pp-switch"><input type="checkbox" ${on ? "checked" : ""} aria-label="${esc(name)}"><span></span></label></div>`);
+        r.querySelector("input").addEventListener("change", async (e) => {
+          const want = e.target.checked;
+          if (want && !(await confirmBox(T("להפעיל במכשיר הזה?", "Turn on for this device?"), `${name}. ${T("ודא שתעודת הבית מותקנת בו. בלעדיה יוטיוב לא ייפתח במכשיר.", "Make sure it has the home certificate. Without it YouTube won't open on the device.")}`, T("הפעל", "Turn on")))) { e.target.checked = false; return; }
+          try { const s = await api("youtube_web_set", { mac: d.mac, on: want }); macs = s.web.macs; toast(want ? T("הופעל. ייכנס לתוקף תוך כמה דקות. סגור ופתח מחדש את הדפדפן במכשיר.", "On. Takes effect within a few minutes. Close and reopen the browser on the device.") : T("כובה", "Off"), "ok"); }
+          catch (err) { e.target.checked = !want; toast(err.message, "err"); }
+        });
+        box.appendChild(r);
+      }
+    }
+    load();
+  }
+
   // ------------------------------------------------------------------ settings
   function openSettings() {
     const c = el(`<div class="pp-settings pp-no-tr">
@@ -1647,6 +1722,12 @@
   async function showBio(box) {
     let st;
     try { st = await api("wa_status", { rp: location.hostname }); } catch (e) { box.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; return; }
+    const toggle = async (on) => { try { await api("wa_enable", { on }); showBio(box); } catch (e) { toast(e.message, "err"); } };
+    if (st.enabled === false) {
+      box.innerHTML = `<div class="pp-maint-row"><div><b>${T("כבוי", "Off")}</b><span class="pp-muted pp-small">${T("נכנסים רק עם סיסמה.", "Login is by password only.")}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm" data-on>${T("הפעל", "Turn on")}</button></div>`;
+      box.querySelector("[data-on]").addEventListener("click", () => toggle(true));
+      return;
+    }
     const keys = st.keys.filter((k) => k.rp === location.hostname);
     const list = keys.map((k) => `<div class="pp-maint-row"><div><b><i class="fa-solid fa-fingerprint"></i> ${esc(k.name)}</b><span class="pp-muted pp-small">${T("נוסף", "added")} ${ago(k.created)}${k.last_used ? " · " + T("כניסה אחרונה", "last login") + " " + ago(k.last_used) : ""}</span></div><button class="pp-btn pp-btn-danger pp-btn-sm" data-del="${esc(k.id)}">${T("הסר", "Remove")}</button></div>`).join("");
     if (!st.available) { box.innerHTML = `<p>${T("חסרה בשרת ספריית ההצפנה python3-cryptography.", "The server is missing python3-cryptography.")}</p>`; return; }
@@ -1676,6 +1757,9 @@
         catch (e) { hb.disabled = false; toast(e.message, "err"); }
       });
     }
+    const off = el(`<div class="pp-row-end"><button class="pp-btn pp-btn-ghost pp-btn-sm">${T("כבה כניסה עם טביעת אצבע", "Turn off fingerprint login")}</button></div>`);
+    off.firstElementChild.addEventListener("click", () => toggle(false));
+    box.appendChild(off);
     box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
       if (!(await confirmBox(T("להסיר את המכשיר מכניסה ביומטרית?", "Remove this device from biometric login?"), "", T("הסר", "Remove"), true))) return;
       await api("wa_delete", { id: b.dataset.del }); showBio(box);
@@ -1693,6 +1777,7 @@
 
   // ------------------------------------------------------------------ boot
   function boot() {
+    upgradeHttps();
     injectSidebar();
     injectNavbar();
     injectFab();

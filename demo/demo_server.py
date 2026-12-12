@@ -186,6 +186,11 @@ def plus_api(ep, body):
                  ("Enough blocklists", "יש רשימות חסימה מספיקות", 10, True, ""), ("No reboot pending", "אין הפעלה מחדש ממתינה", 5, True, "")]
         out = [{"pts": p, "got": p if ok else 0, "ok": ok, "label": h if he else e, "tip": tip} for e, h, p, ok, tip in items]
         return {"score": round(sum(i["got"] for i in out) / sum(i["pts"] for i in out) * 100), "items": out}
+    if ep.startswith("youtube"):
+        return {"installed": True, "active": True, "job": {"kind": "", "running": False, "error": "", "msg": ""},
+                "tvs": [{"id": "a1", "name": "טלוויזיה בסלון" if he else "Living room TV"}], "web": {"available": False, "macs": []}}
+    if ep == "wa_enable":
+        return {"ok": True, "enabled": True}
     if ep == "wa_status":
         return {"available": True, "keys": [{"id": "k1", "name": "iPhone", "rp": "localhost", "created": now - 5 * 86400, "last_used": now - 3600}],
                 "https": {"tailscale": True, "logged_in": True, "cert_ready": True, "dns_name": "pihole.tail1234.ts.net", "configured": ""}}
