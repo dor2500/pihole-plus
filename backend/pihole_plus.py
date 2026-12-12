@@ -47,7 +47,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -1601,8 +1601,9 @@ NOTIFY_KINDS = {
     "power": ("שרת", "Server", "zap"),
     "schedule": ("זמן שינה", "Bedtime", "crescent_moon"),
     "daily": ("סיכום יומי", "Daily summary", "bar_chart"),
+    "request": ("בקשות לפתיחת אתר", "Requests to open a site", "raising_hand"),
 }
-NOTIFY_DEFAULT = ["device", "internet", "repair", "update", "power"]
+NOTIFY_DEFAULT = ["device", "internet", "repair", "update", "power", "request"]
 
 
 def notify_cfg():
@@ -1752,6 +1753,55 @@ def temp_allow(domain, minutes):
         add_domain_rule(d, "allow")
     af_log(f"{d} נפתח זמנית ל-{minutes} דק'", f"{d} allowed for {minutes} min", kind="action")
     return {"status": "ok", "domain": d, "until": int(time.time()) + minutes * 60}
+
+
+# --------------------------------------------------------------------------- requests from the block page
+_req_rate = {}
+
+
+def unblock_request(body):
+    """Someone on the network asked (from a block page) to open a site. Kept until handled; one entry per site."""
+    d = clean_domain(body.get("domain"))
+    ip = re.sub(r"[^0-9a-fA-F:.]", "", str(body.get("ip") or ""))[:45].replace("::ffff:", "")
+    note = re.sub(r"[\x00-\x1f<>]", " ", str(body.get("note") or "")).strip()[:140]
+    now = time.time()
+    recent = [t for t in _req_rate.get(ip, []) if now - t < 3600]
+    if len(recent) >= 10:
+        raise ApiError(L("יותר מדי בקשות, נסה שוב מאוחר יותר", "Too many requests, try again later"))
+    _req_rate[ip] = recent + [now]
+    name = ""
+    try:
+        for dev in devices().get("devices", []):
+            if ip and ip in (dev.get("ips") or [dev.get("ip")]):
+                name = dev.get("name") or ""
+                break
+    except Exception:
+        pass
+    with state_lock:
+        st = load_state()
+        reqs = [r for r in st.get("unblock_requests", []) if r["domain"] != d]
+        old = next((r for r in st.get("unblock_requests", []) if r["domain"] == d), None)
+        reqs.insert(0, {"domain": d, "ip": ip, "name": name, "note": note, "t": int(now), "count": (old or {}).get("count", 0) + 1})
+        st["unblock_requests"] = reqs[:30]
+        save_state(st)
+    if not old or now - old["t"] > 600:
+        who = name or ip or L("מכשיר", "a device")
+        af_log(f"{who} מבקש לפתוח את {d}" + (f": {note}" if note else ""),
+               f"{who} asks to open {d}" + (f": {note}" if note else ""), kind="request")
+    return {"ok": True}
+
+
+def unblock_requests():
+    return {"requests": load_state().get("unblock_requests", [])}
+
+
+def unblock_request_done(body):
+    d = clean_domain(body.get("domain"))
+    with state_lock:
+        st = load_state()
+        st["unblock_requests"] = [r for r in st.get("unblock_requests", []) if r["domain"] != d]
+        save_state(st)
+    return unblock_requests()
 
 
 def temp_allow_end(d):
@@ -3216,6 +3266,7 @@ READ_ONLY = {
     "temp_allow": lambda b: temp_allow_list(),
     "device_detail": lambda b: device_detail(b.get("ip")),
     "ratelimit": lambda b: ratelimit_status(),
+    "unblock_requests": lambda b: unblock_requests(),
     "plus_update": lambda b: plus_update_check(False),
     "diag": lambda b: diag(),
     "maint": lambda b: maint(),
@@ -3246,6 +3297,8 @@ MUTATING = {
     "notify_test": notify_test,
     "temp_allow_add": lambda b: temp_allow(b.get("domain"), b.get("minutes")),
     "plus_update_check": lambda b: plus_update_check(True),
+    "unblock_request": lambda b: unblock_request(b),
+    "unblock_request_done": lambda b: unblock_request_done(b),
     "plus_update_run": lambda b: plus_update_run(),
     "temp_allow_end": lambda b: (temp_allow_end(clean_domain(b.get("domain"))), temp_allow_list())[1],
 }

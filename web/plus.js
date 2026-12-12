@@ -433,7 +433,7 @@
   function openBell(anchor) {
     store.set(seenKey, String(Math.floor(Date.now() / 1000)));
     const badge = $("#pp-nav .pp-dotcount"); if (badge) badge.hidden = true;
-    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt", internet: "fa-wifi", device: "fa-circle-plus", update: "fa-download", backup: "fa-box-archive" };
+    const icon = { repair: "fa-screwdriver-wrench", schedule: "fa-moon", power: "fa-power-off", action: "fa-bolt", internet: "fa-wifi", device: "fa-circle-plus", update: "fa-download", backup: "fa-box-archive", request: "fa-hand" };
     const items = lastEvents.length ? lastEvents.slice(0, 12).map((e) => ({ html: `<div class="pp-event"><i class="fa-solid ${icon[e.kind] || "fa-circle-info"} ${e.ok ? "" : "pp-err"}"></i><span>${esc(e.msg)}<small>${ago(e.t)}</small></span></div>` }))
       : [{ html: `<div class="pp-event pp-muted">${T("אין התראות עדיין. כאן יופיעו תיקונים אוטומטיים ואירועי זמן שינה.", "No notifications yet. Self-repairs and bedtime events show up here.")}</div>` }];
     openMenu(anchor, [{ html: `<div class="pp-menu-title">${T("התראות", "Notifications")}</div>` }, ...items], "pp-menu-wide");
@@ -565,6 +565,7 @@
     loadInsight(false);
     injectDiag(hero);
     injectRateLimit(hero);
+    injectRequests(hero);
     offerPlusUpdate(hero);
     injectCards(content);
     injectWeekly(content);
@@ -666,6 +667,41 @@
   }
 
   // ------------------------------------------------------------------ rate-limit alert with one-click actions
+  // ---- requests to open a site, sent from the block page
+  function injectRequests(hero) {
+    const holder = el(`<div id="pp-req" class="pp-no-tr"></div>`);
+    hero.parentNode.insertBefore(holder, hero);
+    async function load() {
+      let r;
+      try { r = await api("unblock_requests"); } catch (e) { return; }
+      const list = r.requests || [];
+      if (!list.length) { holder.innerHTML = ""; return; }
+      holder.innerHTML = `<div class="pp-req"><div class="pp-req-head"><i class="fa-solid fa-hand"></i><b>${T("בקשות לפתיחת אתר", "Requests to open a site")}</b><span class="pp-badge">${list.length}</span></div>
+        <ul>${list.slice(0, 5).map((q) => `<li data-d="${esc(q.domain)}"><div class="pp-req-txt"><b dir="ltr">${esc(q.domain)}</b>
+          <span class="pp-muted pp-small">${esc(q.name || q.ip || T("מכשיר", "a device"))} · ${ago(q.t)}${q.count > 1 ? ` · ${T("ביקש", "asked")} ×${q.count}` : ""}</span>
+          ${q.note ? `<span class="pp-req-note" dir="auto">“${esc(q.note)}”</span>` : ""}</div>
+          <div class="pp-row"><button class="pp-btn pp-btn-primary pp-btn-sm" data-q="60">${T("פתח לשעה", "Open 1 hour")}</button>
+          <button class="pp-btn pp-btn-ghost pp-btn-sm" data-q="day">${T("עד מחר", "Until tomorrow")}</button>
+          <button class="pp-btn pp-btn-ghost pp-btn-sm" data-q="why" title="${T("למה זה חסום?", "Why is it blocked?")}"><i class="fa-solid fa-magnifying-glass"></i></button>
+          <button class="pp-icon-btn pp-btn-xs" data-q="no" title="${T("דחה", "Decline")}" aria-label="${T("דחה", "Decline")}"><i class="fa-solid fa-xmark"></i></button></div></li>`).join("")}</ul></div>`;
+      holder.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", async () => {
+        const d = b.closest("li").dataset.d, m = b.dataset.q;
+        if (m === "why") { openCheck(d); return; }
+        b.disabled = true;
+        try {
+          if (m !== "no") {
+            await api("temp_allow_add", { domain: d, minutes: m === "day" ? 24 * 60 : 60 });
+            toast(m === "day" ? T(`${d} פתוח ל-24 שעות`, `${d} is open for 24 hours`) : T(`${d} פתוח לשעה`, `${d} is open for 1 hour`), "ok");
+          }
+          await api("unblock_request_done", { domain: d });
+          load();
+        } catch (e) { toast(e.message, "err"); b.disabled = false; }
+      }));
+    }
+    load();
+    setInterval(() => { if (!document.hidden) load(); }, 60000);
+  }
+
   function injectRateLimit(hero) {
     const holder = el(`<div id="pp-rl" class="pp-no-tr"></div>`);
     hero.parentNode.insertBefore(holder, hero);
@@ -1663,8 +1699,11 @@
     injectHero();
     pollEvents(true);
     setInterval(() => { if (!document.hidden) pollEvents(false); }, 60000);
-    const m = location.hash.match(/^#pp-(\w+)/);
+    const m = location.hash.match(/^#pp-(\w+)$/);
     if (m) { const t = TOOLS.find((x) => x.id === m[1]); if (t) t.open(); }
+    // #pp-check=example.com (link from a block page or a notification) opens "Why is it blocked?" for that site
+    const c = location.hash.match(/^#pp-check=([a-z0-9.-]{1,253})$/i);
+    if (c) openCheck(c[1]);
   }
   boot();
   window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };

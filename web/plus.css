@@ -806,3 +806,15 @@ html.pp-he .pp-rl-meta { text-align: right; }
 .pp-upd-offer > i { color: var(--pp-good) !important; }
 .pp-plus-upd.pp-upd-on { border-inline-start: 3px solid var(--pp-good); padding-inline-start: 10px; }
 .pp-plus-upd .pp-row { flex-wrap: wrap; justify-content: flex-end; }
+
+/* requests to open a site (from the block page) */
+.pp-req { background: var(--pp-surface); border: 1px solid rgba(124, 108, 255, .45); border-radius: 18px; padding: 14px 16px; margin-bottom: 16px; color: var(--pp-text); font-family: var(--pp-font); box-shadow: var(--pp-shadow); }
+.pp-req-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.pp-req-head > i { color: var(--pp-accent, #7c6cff); }
+.pp-req ul { list-style: none; margin: 0; padding: 0; }
+.pp-req li { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--pp-border); }
+.pp-req-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pp-req-txt b { overflow-wrap: anywhere; }
+.pp-req-note { font-size: 13px; color: var(--pp-text-2); }
+.pp-req .pp-row { flex-wrap: wrap; gap: 6px; }
+.pp-req .pp-badge { margin-inline-start: auto; min-width: 22px; padding: 1px 7px; border-radius: 99px; background: var(--pp-accent); color: #fff; font-size: 12px; font-weight: 700; text-align: center; }

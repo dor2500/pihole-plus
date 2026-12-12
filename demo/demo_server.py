@@ -199,6 +199,14 @@ def plus_api(ep, body):
     if ep in ("schedules", "schedule_set", "schedule_delete"):
         return {"schedules": [{"id": "s1", "ip": "192.168.1.45", "name": "Kids tablet", "start": "21:30", "end": "07:00",
                                "days": [6, 0, 1, 2, 3], "enabled": True, "active": True}]}
+    if ep in ("unblock_requests", "unblock_request_done"):
+        now = int(time.time())
+        return {"requests": [] if ep == "unblock_request_done" else [
+            {"domain": "www.roblox.com", "ip": "192.168.1.45", "name": "Kids tablet", "note": "צריך בשביל שיעורי בית" if he else "Need it for homework", "t": now - 240, "count": 2},
+            {"domain": "tiktok.com", "ip": "192.168.1.52", "name": "Galaxy S24", "note": "", "t": now - 3600, "count": 1}]}
+    if ep == "plus_update":
+        return {"current": "1.9.0", "latest": "1.9.1", "available": True, "running": False, "checked": int(time.time()) - 600,
+                "notes": ["Requests to open a site from the block page", "Faster block page"], "error": None}
     if ep == "ratelimit":
         now = int(time.time())
         return {"limit": {"count": 3000, "interval": 60}, "relaxed": None, "clients": [{
