@@ -1452,7 +1452,10 @@
     if (!(await confirmBox(T(`לעדכן את Pi-hole Plus ל-${u.latest}?`, `Update Pi-hole Plus to ${u.latest}?`),
       T("לפני העדכון נשמר גיבוי של ההגדרות. הממשק יופעל מחדש לכמה שניות; האינטרנט בבית לא נפגע.", "Your settings are backed up first. The interface restarts for a few seconds; home internet is not affected."),
       T("עדכן עכשיו", "Update now")))) return;
-    try { await api("plus_update_run", {}); } catch (e) { toast(e.message, "err"); return; }
+    try { await api("plus_update_run", {}); } catch (e) {
+      // the service may restart before it answers; only a refusal that came back as a message stops here
+      if (e.message && !/fetch|network|timed? ?out|50[234]/i.test(e.message)) { toast(e.message, "err"); return; }
+    }
     const o = el(`<div class="pp-overlay pp-open pp-wait"><div class="pp-confirm"><div class="pp-spinner"></div><h4>${T(`מעדכן את Pi-hole Plus ל-${esc(u.latest)}…`, `Updating Pi-hole Plus to ${esc(u.latest)}…`)}</h4><p class="pp-muted" data-s></p></div></div>`);
     document.body.appendChild(o);
     const t0 = Date.now();

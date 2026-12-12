@@ -47,7 +47,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -308,7 +308,8 @@ def plus_update_state():
     latest = _plus_upd["latest"]
     return {"current": VERSION, "latest": latest, "available": bool(latest and _vtuple(latest) > _vtuple(VERSION)),
             "notes": _plus_upd["notes"], "url": _plus_upd.get("url"), "checked": int(_plus_upd["checked"]), "error": _plus_upd["error"],
-            "running": subprocess.run(["systemctl", "is-active", "--quiet", "pihole-plus-selfupdate"]).returncode == 0}
+            "running": subprocess.run(["systemctl", "is-active", "--quiet", "pihole-plus-selfupdate.service",
+                                       "pihole-plus-selfupdate.timer"]).returncode == 0}
 
 
 def plus_update_run():
@@ -327,8 +328,10 @@ def plus_update_run():
     script = (f"set -e; echo \"=== $(date) updating Pi-hole Plus {VERSION} -> {tag}\"; D=$(mktemp -d); "
               f"trap 'rm -rf $D' EXIT; curl -fsSL https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag} | tar xz -C $D; "
               f"bash $D/*/install.sh --keep-theme; echo \"=== $(date) done\"")
-    subprocess.run(["systemctl", "reset-failed", "pihole-plus-selfupdate"], capture_output=True)
-    r = subprocess.run(["systemd-run", "--unit=pihole-plus-selfupdate", "--collect", "--property=Type=oneshot",
+    subprocess.run(["systemctl", "reset-failed", "pihole-plus-selfupdate.service", "pihole-plus-selfupdate.timer"], capture_output=True)
+    # start 2 s later so this answer reaches the browser before the installer restarts the service
+    r = subprocess.run(["systemd-run", "--unit=pihole-plus-selfupdate", "--on-active=2", "--timer-property=AccuracySec=100ms",
+                        "--collect", "--property=Type=oneshot",
                         "bash", "-c", f"{{ {script}; }} >>{SELF_UPDATE_LOG} 2>&1"], capture_output=True, text=True)
     if r.returncode != 0:
         raise ApiError(L("העדכון לא התחיל: ", "Update did not start: ") + (r.stderr or "").strip()[:200])
