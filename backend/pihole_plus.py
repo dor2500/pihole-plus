@@ -25,6 +25,7 @@ TOKEN_FILE = f"{CONF_DIR}/token"
 AI_FILE = f"{CONF_DIR}/ai.json"
 STATE_FILE = f"{CONF_DIR}/state.json"
 CONFIG_FILE = f"{CONF_DIR}/config.json"
+INSIGHT_FILE = "/var/lib/pihole-plus/insight.json"
 UPDATE_LOG = "/var/log/pihole-plus-update.log"
 FTL = "http://127.0.0.1:80/api"  # replaced at start-up by ftl_base(), which reads webserver.port
 
@@ -46,7 +47,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 BACKUP_DIR = "/var/backups/pihole-plus"
 APPLY = "/opt/pihole-plus/apply.sh"
 
@@ -191,7 +192,7 @@ class FTLClient:
                                      headers={"Content-Type": "application/json"})
         if auth and self.sid:
             req.add_header("X-FTL-SID", self.sid)
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read()
             return json.loads(raw) if raw else {}
 
@@ -237,8 +238,13 @@ def refresh_updates(run_apt_update=True):
         log("updates check failed:", e)
 
 
+_versions = {"t": 0, "data": None}
+
+
 def pihole_versions():
-    """Pi-hole core/web/FTL: installed vs. newest release (FTL checks GitHub itself)."""
+    """Pi-hole core/web/FTL: installed vs. newest release (FTL checks GitHub itself). Cached 10 minutes."""
+    if _versions["data"] and time.time() - _versions["t"] < 600:
+        return _versions["data"]
     out, upd = [], False
     try:
         v = ftl.call("GET", "/info/version").get("version", {})
@@ -249,7 +255,10 @@ def pihole_versions():
             out.append({"name": name, "local": loc.get("version"), "remote": rem.get("version"), "update": new})
     except Exception:
         pass
-    return {"components": out, "update": upd}
+    data = {"components": out, "update": upd}
+    if out:
+        _versions.update(t=time.time(), data=data)
+    return data
 
 
 def updates_loop():
@@ -2008,9 +2017,15 @@ def diag():
         conf = ftl.call("GET", "/config/dns/upstreams").get("config", {}).get("dns", {}).get("upstreams", [])
         if now - _diag["probe_t"] > 60:
             probe = {}
-            for up in conf:
+
+            def one(up):
                 host, _, port = up.partition("#")
                 probe[up] = _dns_probe(host, int(port or 53))
+            ths = [threading.Thread(target=one, args=(up,)) for up in conf]
+            for t in ths:
+                t.start()
+            for t in ths:
+                t.join(2)
             _diag.update(probe=probe, probe_t=now)
         for up in conf:
             host, _, port = up.partition("#")
@@ -2999,6 +3014,8 @@ _insight = {}
 def ai_insight(force=False):
     if not provider_chain(ai_conf()):
         return {"need_key": True}
+    if not _insight:  # survive backend restarts: an insight costs a slow call to the AI provider
+        _insight.update(read_json(INSIGHT_FILE, {}))
     cached = _insight.get(lang())
     if not force and cached and time.time() - cached["at"] < 3 * 3600:
         return cached
@@ -3021,6 +3038,10 @@ def ai_insight(force=False):
     ], max_tokens=500)
     text = (r["choices"][0]["message"].get("content") or "").strip()
     _insight[lang()] = {"text": text, "at": int(time.time())}
+    try:
+        write_json(INSIGHT_FILE, _insight)
+    except Exception:
+        pass
     return _insight[lang()]
 
 
