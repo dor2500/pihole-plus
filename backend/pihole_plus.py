@@ -47,7 +47,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -1791,6 +1791,29 @@ def unblock_request(body):
     return {"ok": True}
 
 
+_hasum = {"t": 0, "data": None}
+
+
+def ha_summary():
+    """Read-only numbers for dashboards such as Home Assistant (cached 30 s; no settings, no control)."""
+    if _hasum["data"] and time.time() - _hasum["t"] < 30:
+        return _hasum["data"]
+    s = ftl.call("GET", "/stats/summary")
+    qs, g = s.get("queries", {}), s.get("gravity", {})
+    try:
+        blocking = ftl.call("GET", "/dns/blocking").get("blocking", "unknown")
+    except Exception:
+        blocking = "unknown"
+    upd = plus_update_state()
+    data = {"queries_today": qs.get("total", 0), "blocked_today": qs.get("blocked", 0),
+            "percent_blocked": round(qs.get("percent_blocked", 0) or 0, 1), "blocking": blocking,
+            "clients_active": s.get("clients", {}).get("active", 0), "domains_blocked": g.get("domains_being_blocked", 0),
+            "requests_pending": len(load_state().get("unblock_requests", [])),
+            "plus_version": VERSION, "plus_update": upd["latest"] if upd["available"] else ""}
+    _hasum.update(t=time.time(), data=data)
+    return data
+
+
 def unblock_requests():
     return {"requests": load_state().get("unblock_requests", [])}
 
@@ -3153,7 +3176,11 @@ def ai_insight(force=False):
     if not provider_chain(ai_conf()):
         return {"need_key": True}
     if not _insight:  # survive backend restarts: an insight costs a slow call to the AI provider
-        _insight.update(read_json(INSIGHT_FILE, {}))
+        try:  # an insight written before the last boot describes a server state that is gone (updates, uptime)
+            boot = time.time() - float(open("/proc/uptime").read().split()[0])
+        except Exception:
+            boot = 0
+        _insight.update({k: v for k, v in read_json(INSIGHT_FILE, {}).items() if v.get("at", 0) > boot})
     cached = _insight.get(lang())
     if not force and cached and time.time() - cached["at"] < 3 * 3600:
         return cached
@@ -3267,6 +3294,7 @@ READ_ONLY = {
     "device_detail": lambda b: device_detail(b.get("ip")),
     "ratelimit": lambda b: ratelimit_status(),
     "unblock_requests": lambda b: unblock_requests(),
+    "ha_summary": lambda b: ha_summary(),
     "plus_update": lambda b: plus_update_check(False),
     "diag": lambda b: diag(),
     "maint": lambda b: maint(),
