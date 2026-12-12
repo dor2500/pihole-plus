@@ -1137,7 +1137,8 @@ def backup_now(reason="manual"):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     os.chmod(os.path.join(BACKUP_DIR, name), 0o600)
-    for old in backups()["backups"][BACKUP_KEEP:]:
+    keep = max(1, int(read_json(CONFIG_FILE, {}).get("backup_keep") or BACKUP_KEEP))  # config.json "backup_keep"
+    for old in backups()["backups"][keep:]:
         try:
             os.remove(os.path.join(BACKUP_DIR, old["name"]))
         except Exception:
