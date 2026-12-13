@@ -315,6 +315,7 @@
     { id: "ai", icon: "fa-wand-magic-sparkles", he: "עוזר AI", en: "AI assistant", open: openAI },
     { id: "check", icon: "fa-magnifying-glass-chart", he: "למה האתר חסום?", en: "Why is it blocked?", open: () => openCheck() },
     { id: "devices", icon: "fa-mobile-screen-button", he: "מכשירים בבית", en: "Home devices", open: openDevices },
+    { id: "filters", icon: "fa-shield-halved", he: "בדיקת חסימה", en: "Blocking check", open: openFilters },
     { id: "youtube", icon: "fa-tv", he: "יוטיוב בלי פרסומות", en: "YouTube without ads", open: openYouTube },
     { id: "certs", icon: "fa-certificate", he: "תעודות ומסך חסימה", en: "Certificates & block page", open: openCerts },
     { id: "health", icon: "fa-heart-pulse", he: "בריאות השרת", en: "Server health", open: openHealth },
@@ -1612,6 +1613,50 @@
   }
 
   // ------------------------------------------------------------------ YouTube ads
+  // what each group of devices is really protected from
+  function openFilters() {
+    const c = el(`<div class="pp-settings pp-filters pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div></div>`);
+    openPanel("filters", T("בדיקת חסימה", "Blocking check"), "fa-shield-halved", c);
+    let timer = 0;
+    async function load() { try { render(await api("filters")); } catch (e) { c.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; } }
+    async function set(p, cat, on, btn) {
+      const who = p.default ? T("כל המכשירים הרגילים", "all regular devices") : T(`הקבוצה ${p.names.join(", ")}`, `the group ${p.names.join(", ")}`);
+      if (!(await confirmBox(on ? T(`לחסום ${cat.label}?`, `Block ${cat.label.toLowerCase()}?`) : T(`לבטל את החסימה של ${cat.label}?`, `Stop blocking ${cat.label.toLowerCase()}?`),
+        on ? T(`יחול על ${who}. אם אין כבר רשימה מתאימה, תורד רשימה ציבורית. אם אתר או אפליקציה יפסיקו לעבוד, אפשר לבטל כאן בלחיצה.`, `Applies to ${who}. A public list is downloaded if there is no suitable one yet. If a site or an app stops working, you can undo it here.`)
+          : T(`יחול על ${who}. יוסר רק מה שהמסך הזה הוסיף.`, `Applies to ${who}. Only what this screen added is removed.`), on ? T("חסום", "Block") : T("בטל חסימה", "Stop blocking"), !on))) return;
+      btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>`;
+      try { render(await api("filters_set", { group: p.target, cat: cat.id, on })); toast(on ? T("נחסם ✓", "Blocked ✓") : T("החסימה בוטלה", "No longer blocked"), "ok"); }
+      catch (e) { toast(e.message, "err"); load(); }
+    }
+    function render(s) {
+      clearTimeout(timer);
+      if (!c.isConnected) return;
+      c.innerHTML = `<p class="pp-muted pp-small">${T("ב-Pi-hole כל רשימה מגינה רק על הקבוצות ששויכו אליה. כאן רואים מה באמת חסום לכל קבוצת מכשירים.", "In Pi-hole a list protects only the groups it is assigned to. This shows what is really blocked for each group of devices.")}</p>
+        ${s.updating ? `<p class="pp-small"><i class="fa-solid fa-spinner fa-spin"></i> ${T("הרשימות מתעדכנות, התוצאות יתעדכנו בעוד רגע…", "The lists are updating, results follow in a moment…")}</p>` : ""}`;
+      for (const p of s.profiles) {
+        const sec = el(`<section><h5>${p.default ? T("מכשירים רגילים", "Regular devices") : p.names.length ? esc(p.names.join(" + ")) : T("בלי קבוצה", "No group")}</h5>
+          <p class="pp-muted pp-small">${p.devices.length ? `${esc(p.devices.slice(0, 5).join(", "))}${p.devices.length > 5 ? T(` ועוד ${p.devices.length - 5}`, ` and ${p.devices.length - 5} more`) : ""}` : T("חל על כל מכשיר חדש", "Applies to every new device")}</p></section>`);
+        for (const k of p.cats) {
+          const st = k.blocked === k.total ? "good" : k.blocked ? "part" : "open";
+          const r = el(`<div class="pp-maint-row"><div><b><i class="fa-solid ${st === "good" ? "fa-circle-check pp-ok" : st === "part" ? "fa-circle-half-stroke pp-warn-txt" : "fa-circle-xmark pp-muted"}"></i> ${esc(k.label)}</b>
+            <span class="pp-muted pp-small">${st === "good" ? T("חסום", "Blocked") : st === "part" ? T(`חסום חלקית: ${k.blocked} מתוך ${k.total} כתובות`, `Partly blocked: ${k.blocked} of ${k.total} addresses`) : T("פתוח", "Open")}${k.exception && st !== "good" ? " · " + T("יש כלל שמתיר חלק מהכתובות", "a rule allows some addresses") : ""}</span></div></div>`);
+          if (p.target != null && (st !== "good" || k.undo)) {
+            const on = st !== "good" && !k.undo;
+            const b = el(`<button class="pp-btn ${on ? "pp-btn-primary" : "pp-btn-ghost"} pp-btn-sm">${on ? T("חסום", "Block") : T("בטל", "Undo")}</button>`);
+            b.addEventListener("click", () => set(p, k, on, b));
+            r.appendChild(b);
+          }
+          sec.appendChild(r);
+        }
+        c.appendChild(sec);
+      }
+      if (s.others.length) c.appendChild(el(`<p class="pp-small pp-warn-txt"><i class="fa-solid fa-triangle-exclamation"></i> ${T("הראוטר נותן למכשירים גם שרת DNS אחר", "The router also gives devices another DNS server")} (<bdi>${esc(s.others.join(", "))}</bdi>). ${T("מכשיר שמשתמש בו עוקף את כל החסימות האלה.", "A device that uses it skips all of this blocking.")}</p>`));
+      c.appendChild(el(`<p class="pp-muted pp-small">${T("נבדקות כתובות מוכרות מכל סוג. שום חסימה לא תופסת הכול, ו-VPN או DNS פרטי במכשיר עוקפים אותה.", "Well-known addresses of each kind are checked. No blocking catches everything, and a VPN or private DNS on a device skips it.")}</p>`));
+      if (s.updating) timer = setTimeout(load, 5000);
+    }
+    load();
+  }
+
   function openYouTube() {
     const c = el(`<div class="pp-settings pp-youtube pp-no-tr"><div class="pp-skeleton tall"></div></div>`);
     openPanel("youtube", T("יוטיוב בלי פרסומות", "YouTube without ads"), "fa-tv", c);
@@ -1880,5 +1925,5 @@
     if (c) openCheck(c[1]);
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
+  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openFilters, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();

@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.11.2"
+VERSION = "1.12.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -3785,7 +3785,166 @@ def certs_lang(body):
     return certs_status()
 
 
+# --------------------------------------------------------------------------- what is really blocked, for which devices
+# In Pi-hole a list protects only the groups it is assigned to. A device moved to its own group (a TV, a child's tablet)
+# silently loses everything else; this shows it and closes it.
+FILTERS = {
+    "ads": {"he": "פרסומות ומעקב", "en": "Ads and trackers", "list": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+            "probe": ["doubleclick.net", "googleads.g.doubleclick.net", "pagead2.googlesyndication.com", "app-measurement.com", "ib.adnxs.com", "cdn.taboola.com"],
+            "rules": [r"(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|app-measurement\.com|samba\.tv|adnxs\.com|adsrvr\.org|taboola\.com|outbrain\.com)$"]},
+    "tv": {"he": "פרסומות של יצרניות הטלוויזיות", "en": "Ads by TV makers", "list": "",
+           "probe": ["us.ad.lgsmartad.com", "us.info.lgsmartad.com", "lgads.tv", "config.samsungads.com", "ads.samsung.com", "samsungacr.com"],
+           "rules": [r"(^|\.)lgsmartad\.com$", r"(^|\.)rdx2\.(nextlgsdp|lgtvsdp)\.com$",
+                     r"(^|\.)(lgads\.tv|samsungads\.com|ads\.samsung\.com|samsungacr\.com|ads\.roku\.com|smartclip\.net|alphonso\.tv)$"]},
+    "adult": {"he": "אתרי מבוגרים", "en": "Adult sites", "list": "https://blocklistproject.github.io/Lists/porn.txt",
+              "probe": ["pornhub.com", "de.pornhub.com", "xvideos.com", "xnxx.com", "www.xhamster.com", "m.chaturbate.com", "stripchat.com", "onlyfans.com"],
+              "rules": [r"(^|\.)(pornhub[a-z]*|xvideos[0-9]*|xnxx[0-9]*|xhamster[a-z0-9]*|xhaccess|redtube|youporn|tube8|spankbang|eporner|chaturbate|stripchat|bongacams[0-9]*|livejasmin|cam4|camsoda|onlyfans|fansly|brazzers|hqporner|beeg|txxx|tnaflix|drtuber|porntrex|missav[0-9]*|nhentai|hanime|rule34|erome|fapello|coomer|kemono|simpcity|thothub|sxyprn|faphouse|motherless|thisvid|ixxx|noodlemagazine|adultfriendfinder)\.[a-z]{2,}(\.[a-z]{2})?$",
+                        r"\.(xxx|porn|sex|adult)$"]},
+    "gambling": {"he": "הימורים", "en": "Gambling", "list": "https://blocklistproject.github.io/Lists/gambling.txt",
+                 "probe": ["bet365.com", "888casino.com", "pokerstars.com", "williamhill.com", "betfair.com", "1xbet.com", "stake.com"],
+                 "rules": [r"(^|\.)(bet365|888casino|888poker|888sport|pokerstars|williamhill|betfair|1xbet|stake|unibet|bwin|betway|ladbrokes|paddypower|draftkings|fanduel|partypoker|casumo|leovegas)\.[a-z]{2,}(\.[a-z]{2})?$"]},
+}
+FILTER_COMMENT = "Pi-hole Plus: "
+_filters_lock = threading.Lock()
+
+
+def _client_groups(device, clients):
+    """The groups Pi-hole uses for a device: its own entry first (address, then MAC), then the smallest subnet, then Default."""
+    import ipaddress
+    mac = (device.get("mac") or "").lower()
+    by = {str(c.get("client") or "").lower().replace("-", ":"): c.get("groups") or [] for c in clients}
+    for k in [a.lower() for a in device["ips"]] + [mac]:
+        if k and k in by:
+            return by[k]
+    best = None
+    for c in clients:
+        try:
+            net = ipaddress.ip_network(str(c.get("client")), strict=False)
+            if any(":" in a and net.version == 6 or "." in a and net.version == 4 for a in device["ips"]) \
+                    and any(ipaddress.ip_address(a) in net for a in device["ips"]) and (best is None or net.prefixlen > best[0]):
+                best = (net.prefixlen, c.get("groups") or [])
+        except ValueError:
+            continue
+    return best[1] if best else [0]
+
+
+def _probe(domain):
+    """(allow, deny) as sets of groups for one address; -1 marks a list that is not assigned to any group."""
+    res = ftl.call("GET", f"/search/{q(domain)}?partial=false&N=100&debug=false").get("search", {})
+    allow, deny, lists = set(), set(), []
+    for r in res.get("domains", []):
+        if r.get("enabled") and not (r.get("comment") or "").startswith("pihole-plus"):  # not the temporary cut-offs
+            (allow if r.get("type") == "allow" else deny).update(r.get("groups") or [])
+    for g in res.get("gravity", []):
+        if g.get("enabled"):
+            (allow if g.get("type") == "allow" else deny).update(g.get("groups") or [])
+            if g.get("type") != "allow":
+                lists.append(g)
+    return allow, deny, lists
+
+
+def filters_status(body=None):
+    groups = {g["id"]: g for g in all_groups()}
+    clients = ftl.call("GET", "/clients").get("clients", [])
+    internal = {i for i, g in groups.items() if g["name"].startswith("pihole-plus")}
+    profiles = {(0,): {"groups": [0], "devices": []}}
+    for d in devices()["devices"]:
+        gs = tuple(sorted(x for x in _client_groups(d, clients) if x not in internal and groups.get(x, {}).get("enabled")))
+        profiles.setdefault(gs, {"groups": list(gs), "devices": []})["devices"].append(d["name"] or d["vendor"] or d["ip"])
+    found = {c: [_probe(p) for p in f["probe"]] for c, f in FILTERS.items()}
+    ours = load_state().get("filters", {})
+    out = []
+    for gs, p in profiles.items():
+        mine = set(gs)
+        target = 0 if 0 in mine else (min(mine) if mine else None)  # where a fix goes
+        cats = []
+        for c, f in FILTERS.items():
+            hit = [bool(deny & mine) and not allow & mine for allow, deny, _ in found[c]]
+            cats.append({"id": c, "label": L(f["he"], f["en"]), "blocked": sum(hit), "total": len(hit), "undo": f"{c}:{target}" in ours,
+                         "exception": any(allow & mine for allow, _, _ in found[c])})
+        out.append({"target": target, "names": [groups[g]["name"] for g in gs], "default": gs == (0,), "devices": p["devices"], "cats": cats})
+    out.sort(key=lambda x: (not x["default"], -len(x["devices"])))
+    ho = _dns_handout.get("result")
+    return {"profiles": out, "updating": _gravity_running(), "others": (ho or {}).get("others", [])[:3]}
+
+
+def _gravity_running():
+    return subprocess.run(["pgrep", "-f", "gravity.sh"], capture_output=True).returncode == 0
+
+
+def _set_groups(kind, item, groups):
+    """Writes the groups of a list or a rule; everything else about it stays."""
+    if kind == "list":
+        ftl.call("PUT", f"/lists/{q(item['address'])}?type=block", {"type": "block", "comment": item.get("comment"), "enabled": item["enabled"], "groups": sorted(groups)})
+    else:
+        ftl.call("PUT", f"/domains/deny/regex/{q(item['domain'])}", {"type": "deny", "kind": "regex", "comment": item.get("comment"), "enabled": item["enabled"], "groups": sorted(groups)})
+
+
+def filters_set(body):
+    """Blocks a category for one group, or takes back exactly what was added here."""
+    cat, on = str(body.get("cat") or ""), bool(body.get("on"))
+    f = FILTERS.get(cat)
+    group = next((g for g in all_groups() if g["id"] == body.get("group")), None)
+    if not f or not group:
+        raise ApiError(L("הקבוצה לא נמצאה", "Group not found"))
+    gid, key = group["id"], f"{cat}:{group['id']}"
+    with _filters_lock:
+        rules = {d["domain"]: d for d in ftl.call("GET", "/domains/deny/regex").get("domains", [])}
+        lists = {l["address"]: l for l in ftl.call("GET", "/lists").get("lists", []) if l.get("type") == "block"}
+        done = load_state().get("filters", {}).get(key) or {"lists": [], "rules": []}
+        gravity = False
+        if on:
+            for dom in f["rules"]:
+                d = rules.get(dom)
+                if d is None:
+                    ftl.call("POST", "/domains/deny/regex", {"domain": dom, "comment": FILTER_COMMENT + f["en"], "groups": [gid], "enabled": True})
+                elif gid not in d["groups"]:
+                    _set_groups("rule", d, set(d["groups"]) | {gid})
+                else:
+                    continue
+                done["rules"].append(dom)
+            # lists this Pi-hole already has for the subject, or the well-known one
+            # (one that covers at least half of the addresses: an ad list that happens to name one such site is not it)
+            hits = [a for p in f["probe"] for a in {g["address"] for g in _probe(p)[2]}] if f["list"] else []
+            have = {a for a in hits if a in lists and hits.count(a) * 2 >= len(f["probe"])}
+            if f["list"] and not have and f["list"] not in lists:
+                ftl.call("POST", "/lists?type=block", {"address": f["list"], "type": "block", "comment": FILTER_COMMENT + f["en"], "groups": [gid], "enabled": True})
+                done["lists"].append(f["list"])
+                gravity = True
+            elif f["list"] and not have and gid not in lists[f["list"]]["groups"]:
+                have = {f["list"]}
+            for a in have:
+                if gid not in lists[a]["groups"]:
+                    _set_groups("list", lists[a], set(lists[a]["groups"]) | {gid})
+                    done["lists"].append(a)
+        else:
+            for kind, names, items, path in (("rule", done["rules"], rules, "/domains/deny/regex/{}"), ("list", done["lists"], lists, "/lists/{}?type=block")):
+                for n in names:
+                    it = items.get(n)
+                    if not it:
+                        continue
+                    left = set(it["groups"]) - {gid}
+                    if not left and (it.get("comment") or "").startswith(FILTER_COMMENT):
+                        ftl.call("DELETE", path.format(q(n)))
+                    else:
+                        _set_groups(kind, it, left)
+        with state_lock:
+            st = load_state()
+            all_ = st.setdefault("filters", {})
+            if on and (done["lists"] or done["rules"]):
+                all_[key] = done
+            else:
+                all_.pop(key, None)
+            save_state(st)
+    if gravity:
+        bg(["pihole", "-g"])
+    af_log(f"{f['he']}: {'נחסמו' if on else 'החסימה בוטלה'} בקבוצה {group['name']}", f"{f['en']}: {'blocked' if on else 'no longer blocked'} for the group {group['name']}", kind="action")
+    time.sleep(1.5)  # Pi-hole reloads its rules
+    return filters_status()
+
+
 READ_ONLY = {
+    "filters": filters_status,
     "ping": lambda b: {"ok": True, "version": VERSION},
     "health": lambda b: health(),
     "devices": lambda b: devices(),
@@ -3816,6 +3975,7 @@ READ_ONLY = {
     "maint": lambda b: maint(),
 }
 MUTATING = {
+    "filters_set": filters_set,
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
     "ai_insight_refresh": lambda b: ai_insight(True),
     "ai_config_set": ai_config_set,

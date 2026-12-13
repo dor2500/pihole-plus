@@ -15,6 +15,7 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 - 🤖 **AI assistant**: ask *"why doesn't this site load?"*, *"which device is the most active?"* or *"anything suspicious today?"*. It looks up live data from your Pi-hole (queries, lists, devices, server health) before answering. It sticks to your network and server, and politely declines unrelated questions. It can **propose** actions such as allowing a site, cutting a device off or pausing blocking, and nothing happens until you press *Confirm*.
 - 🩺 **Diagnostics & self-repair**: every 10 minutes it checks DNS resolution, services, blocklist age, disk space, memory, the clock, failed system units and Pi-hole's own diagnosis messages, and **fixes what it safely can**: it restarts a stopped DNS server or service, updates stale blocklists, frees disk space and re-syncs the clock. Every repair is logged. You can also run it on demand, or turn auto-repair off.
 - 🔍 **Why is it blocked?**: tells you whether a site is **really** blocked right now. It asks Pi-hole the way a device does and reads what happened to each device. If it is blocked, it gives the **category** (ads & tracking, malware, phishing, adult, gambling, smart-TV tracking…) and the exact reason (which list or rule). It also tells you when a site is blocked only for some devices, or not at all. One click to allow or block.
+- 🛡️ **Blocking check**: in Pi-hole a list protects only the groups it is assigned to, so a TV or a child's tablet in its own group can quietly lose protection. This screen checks what each group of devices is really protected from (ads, ads by TV makers, adult sites, gambling) and closes a gap with one click. Undo removes only what it added.
 - 🔐 **Face ID / fingerprint login**: log in from your phone with a passkey instead of the password. The phone verifies you, the server checks the signature, and no password is stored. Needs HTTPS with a real certificate; settings walk you through enabling it for free with Tailscale. Pi-hole answers the secure name with the server's home address, so phones at home use it over the LAN. Opening the plain IP address jumps straight to the fingerprint prompt when the device can reach it. You can switch it off completely in the settings.
 - 📺 **YouTube without ads on TVs**: the server connects to the YouTube app on smart TVs and consoles, mutes ads, presses *Skip* as soon as it can and jumps over sponsor segments. Installed with one tap from the menu; TVs are found on the network or added with a code. Ads that can't be skipped still play, without sound. Uses [iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV) (GPL-3.0), which is downloaded from PyPI and needs Python 3.11+.
 - 📜 **Certificates, block page and YouTube in the browser** (off until you turn it on): the server makes its own home certificate, and a device that installs it sees a clear block page on secure (https) sites too, with the reason and an *ask for access* button that reaches you. The same screen removes YouTube ads in the browser, per device, without an extension. `http://<server>/ca` explains the installation on each kind of device and checks that it worked, and the screen shows which devices trust the certificate. It puts Pi-hole's interface behind a small Node.js service on ports 80/443 and sets the blocking mode to IP; turning it off restores both. Every install makes its own certificate, key and name on its own server; nothing is shared between homes or shipped with the project, and connections from the internet are dropped (`"allow_internet": true` in `/etc/pihole-plus/blockpage.json` allows them). Good to know: whoever holds the certificate's key (kept on the server and in its backups) can impersonate sites on devices that installed it; while YouTube cleaning is on, the server sees that device's YouTube pages and login, and stores nothing; it doesn't work in the YouTube app.
@@ -64,7 +65,7 @@ On a phone:
 
 ## Install
 
-Requirements: **Pi-hole v6** on Debian, Ubuntu, Raspberry Pi OS or similar, with systemd, python3 (3.8+) and curl. The certificates screen also needs OpenSSL 3 and Node.js 18+ (installed for you when the system's packages are new enough: Debian 12, Ubuntu 24.04 or later).
+Requirements: **Pi-hole v6** on any system it supports: Debian, Ubuntu, Raspberry Pi OS, Fedora, CentOS Stream, Alpine, or Docker (below). Missing packages such as python3 (3.8+) are installed for you. The certificates screen also needs OpenSSL 3 and Node.js 18+, installed when the system's packages are new enough (Debian 12, Ubuntu 24.04 or later).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dor2500/pihole-plus/main/install.sh | sudo bash
@@ -96,6 +97,19 @@ sudo /opt/pihole-plus/uninstall.sh --purge  # also deletes settings and AI keys
 ```
 
 Uninstalling reconnects any device that was cut off and restores the stock Pi-hole interface.
+
+### Docker
+
+Pi-hole Plus is built into Pi-hole's official image, because anything installed inside a running container is lost with the next update:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/dor2500/pihole-plus/main/docker-compose.yml
+docker compose up -d --build
+docker exec -it pihole pihole setpassword        # choose a password
+docker compose build --pull --no-cache && docker compose up -d   # update Pi-hole and Pi-hole Plus
+```
+
+Already running Pi-hole in Docker? Keep your own compose file, replace `image: pihole/pihole…` with `build: https://github.com/dor2500/pihole-plus.git`, and add a volume for `/etc/pihole-plus`. The container needs `network_mode: host` for device names, cutting a device off, the certificates screen and the block page. Restarting the machine and system updates are done on the host.
 
 ## AI assistant providers
 
@@ -138,12 +152,12 @@ The device is moved into a Pi-hole group, `pihole-plus-no-internet`, whose only 
 | `/etc/pihole-plus/config.json` | `autofix` on/off, extra services for the health page, e.g. `{"services": [{"unit": "my-app", "label": "My app"}]}` |
 | `/var/www/html/admin/plus` | web files (re-applied automatically after Pi-hole updates) |
 
-Services: `pihole-plus` (the local backend), plus `pihole-plus-apply.path` and `pihole-plus-apply.timer` (re-apply after updates). Logs: `journalctl -u pihole-plus -f`
+Services: `pihole-plus` (the local backend), plus `pihole-plus-apply.path` and `pihole-plus-apply.timer` (re-apply after updates). On Alpine it is one OpenRC service that does all of this. Logs: `journalctl -u pihole-plus -f`, `/var/log/pihole-plus.log` on Alpine, `docker logs pihole` in Docker
 
 ## Troubleshooting
 
 - **It looks like plain Pi-hole:** run `sudo /opt/pihole-plus/apply.sh`, then hard-refresh the browser (Ctrl+F5).
-- **"Pi-hole Plus service unavailable":** run `sudo systemctl restart pihole-plus` and check `journalctl -u pihole-plus`.
+- **"Pi-hole Plus service unavailable":** run `sudo systemctl restart pihole-plus` and check `journalctl -u pihole-plus` (Alpine: `sudo rc-service pihole-plus restart`; Docker: `docker restart pihole`).
 - **The assistant says the free limit was reached:** add a free key (Gemini or Groq) in the settings.
 
 ## Development
