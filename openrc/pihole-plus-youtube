@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Pi-hole Plus: mute and skip YouTube ads on TVs (iSponsorBlockTV)
+name="pihole-plus-youtube"
+description="Pi-hole Plus: mute and skip YouTube ads on TVs (iSponsorBlockTV)"
+supervisor=supervise-daemon
+command="/opt/isponsorblocktv/bin/iSponsorBlockTV"
+command_args="--data /var/lib/isponsorblocktv start"
+output_log="/var/log/pihole-plus-youtube.log"
+error_log="/var/log/pihole-plus-youtube.log"
+respawn_delay=3
+respawn_max=0
+command_user="isponsorblock:isponsorblock"
+
+depend() {
+	need net
+	after pihole-FTL
+}

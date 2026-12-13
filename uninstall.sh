@@ -6,7 +6,9 @@ set -euo pipefail
 PURGE=0; [ "${1:-}" = "--purge" ] && PURGE=1
 
 # reconnect devices that were cut off, while the backend still runs
-if [ -s /etc/pihole-plus/state.json ] && systemctl is-active --quiet pihole-plus; then
+if [ -d /run/systemd/system ]; then INIT=systemd; else INIT=openrc; fi
+running() { if [ "$INIT" = systemd ]; then systemctl is-active --quiet "$1"; else rc-service "$1" status >/dev/null 2>&1; fi; }
+if [ -s /etc/pihole-plus/state.json ] && running pihole-plus; then
   TOKEN=$(cat /etc/pihole-plus/token)
   for ip in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("blocked",{})))'); do
     echo "reconnecting $ip"
@@ -22,11 +24,19 @@ fi
 
 # give ports 80/443 back to Pi-hole
 python3 /opt/pihole-plus/backend/pihole_plus.py --certs-off || echo "could not restore Pi-hole's web port: run  sudo pihole-FTL --config webserver.port '80o,443os,[::]:80o,[::]:443os'" >&2
+if [ "$INIT" = systemd ]; then
 systemctl disable --now pihole-plus-youtube.service pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer 2>/dev/null || true
-rm -rf /opt/isponsorblocktv /var/lib/isponsorblocktv; userdel isponsorblock 2>/dev/null || true
 rm -f /etc/systemd/system/pihole-plus-blockpage.service /etc/systemd/system/pihole-plus-youtube.service /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
       /etc/systemd/system/pihole-plus-apply.path /etc/systemd/system/pihole-plus-apply.timer
 systemctl daemon-reload
+else
+  for f in pihole-plus-youtube pihole-plus-blockpage pihole-plus; do
+    rc-service "$f" stop >/dev/null 2>&1 || true
+    rc-update del "$f" default >/dev/null 2>&1 || true
+    rm -f "/etc/init.d/$f"
+  done
+fi
+rm -rf /opt/isponsorblocktv /var/lib/isponsorblocktv; userdel isponsorblock 2>/dev/null || deluser isponsorblock 2>/dev/null || true
 rm -f /etc/apt/apt.conf.d/99pihole-plus
 
 HDR=/var/www/html/admin/scripts/lua/header.lp

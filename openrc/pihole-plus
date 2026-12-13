@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Pi-hole Plus backend
+name="pihole-plus"
+description="Pi-hole Plus backend"
+supervisor=supervise-daemon
+command="/usr/bin/python3"
+command_args="/opt/pihole-plus/backend/pihole_plus.py"
+output_log="/var/log/pihole-plus.log"
+error_log="/var/log/pihole-plus.log"
+respawn_delay=3
+respawn_max=0
+export PYTHONUNBUFFERED=1
+
+depend() {
+	need net
+	after pihole-FTL
+}

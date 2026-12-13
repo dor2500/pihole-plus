@@ -23,6 +23,8 @@ import urllib.request
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import pp_system as osys  # everything that differs between operating systems
+
 CONF_DIR = "/etc/pihole-plus"
 TOKEN_FILE = f"{CONF_DIR}/token"
 AI_FILE = f"{CONF_DIR}/ai.json"
@@ -109,14 +111,7 @@ def detect_services():
     """Known services installed on this machine, plus extra ones listed in config.json."""
     if _services_cache["list"] is not None and time.time() - _services_cache["at"] < 3600:
         return _services_cache["list"]
-    out = subprocess.run(["systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager"],
-                         capture_output=True, text=True).stdout
-    active = subprocess.run(["systemctl", "list-units", "--type=service", "--state=active", "--no-legend",
-                             "--no-pager", "--plain"], capture_output=True, text=True).stdout
-    running = {l.split()[0][:-8] for l in active.splitlines() if l.split() and l.split()[0].endswith(".service")}
-    installed = {l.split()[0][:-8] for l in out.splitlines()
-                 if len(l.split()) > 1 and l.split()[0].endswith(".service")
-                 and (l.split()[1] in ("enabled", "enabled-runtime", "alias") or l.split()[0][:-8] in running)}
+    installed = osys.installed_services()
     found, seen = [], set()
     for unit, he, en in KNOWN_SERVICES:
         if unit in installed:
@@ -133,10 +128,7 @@ def detect_services():
 
 
 def own_ips():
-    try:
-        return set(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split())
-    except Exception:
-        return set()
+    return osys.own_ips()
 
 
 BLOCKED_STATUSES = {
@@ -236,10 +228,9 @@ _update_job = {"running": False, "started": 0, "finished": 0, "ok": None}
 
 def refresh_updates(run_apt_update=True):
     try:
-        if run_apt_update:
-            subprocess.run(["apt-get", "update", "-qq"], capture_output=True, timeout=600)
-        out = subprocess.run(["apt", "list", "--upgradable"], capture_output=True, text=True, timeout=120).stdout
-        pkgs = [l.split("/")[0] for l in out.splitlines() if "/" in l and "upgradable" in l]
+        pkgs = osys.upgradable(run_apt_update)
+        if pkgs is None:
+            return
         _updates_cache.update(count=len(pkgs), checked=time.time(), packages=pkgs[:40])
     except Exception as e:
         log("updates check failed:", e)
@@ -313,8 +304,7 @@ def plus_update_state():
     latest = _plus_upd["latest"]
     return {"current": VERSION, "latest": latest, "available": bool(latest and _vtuple(latest) > _vtuple(VERSION)),
             "notes": _plus_upd["notes"], "url": _plus_upd.get("url"), "checked": int(_plus_upd["checked"]), "error": _plus_upd["error"],
-            "running": subprocess.run(["systemctl", "is-active", "--quiet", "pihole-plus-selfupdate.service",
-                                       "pihole-plus-selfupdate.timer"]).returncode == 0}
+            "running": osys.detached_running("pihole-plus-selfupdate"), "container": osys.CONTAINER}
 
 
 def plus_update_run():
@@ -324,6 +314,9 @@ def plus_update_run():
         raise ApiError(L("Pi-hole Plus כבר מעודכן", "Pi-hole Plus is already up to date"))
     if stt["running"]:
         return {"status": "already_running"}
+    if osys.CONTAINER:
+        raise ApiError(L("ב-Docker מעדכנים את ה-image: docker compose build --pull ואז docker compose up -d",
+                         "In Docker the image is updated: docker compose build --pull, then docker compose up -d"))
     try:
         backup_now("pre-update")
     except Exception as e:
@@ -333,13 +326,10 @@ def plus_update_run():
     script = (f"set -e; echo \"=== $(date) updating Pi-hole Plus {VERSION} -> {tag}\"; D=$(mktemp -d); "
               f"trap 'rm -rf $D' EXIT; curl -fsSL https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag} | tar xz -C $D; "
               f"bash $D/*/install.sh --keep-theme; echo \"=== $(date) done\"")
-    subprocess.run(["systemctl", "reset-failed", "pihole-plus-selfupdate.service", "pihole-plus-selfupdate.timer"], capture_output=True)
-    # start 2 s later so this answer reaches the browser before the installer restarts the service
-    r = subprocess.run(["systemd-run", "--unit=pihole-plus-selfupdate", "--on-active=2", "--timer-property=AccuracySec=100ms",
-                        "--collect", "--property=Type=oneshot",
-                        "bash", "-c", f"{{ {script}; }} >>{SELF_UPDATE_LOG} 2>&1"], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise ApiError(L("העדכון לא התחיל: ", "Update did not start: ") + (r.stderr or "").strip()[:200])
+    # starts 2 s later so this answer reaches the browser before the installer restarts the service
+    err = osys.detach("pihole-plus-selfupdate", script, SELF_UPDATE_LOG)
+    if err:
+        raise ApiError(L("העדכון לא התחיל: ", "Update did not start: ") + err)
     _plus_upd.update(running=True, started=time.time())
     af_log(f"עדכון Pi-hole Plus ל-{stt['latest']} התחיל", f"Pi-hole Plus update to {stt['latest']} started", kind="update")
     return {"status": "started", "to": stt["latest"]}
@@ -401,9 +391,7 @@ def health():
     disk_free = st.f_bavail * st.f_frsize
     up = float(open("/proc/uptime").read().split()[0])
     svc = detect_services()
-    res = subprocess.run(["systemctl", "is-active", *[n + ".service" for n, _, _ in svc]],
-                         capture_output=True, text=True)
-    states = res.stdout.split()
+    states = osys.states([n for n, _, _ in svc])
     services = []
     for i, (unit, he, en) in enumerate(svc):
         s = states[i] if i < len(states) else "unknown"
@@ -417,6 +405,7 @@ def health():
         pass
     return {
         "hostname": os.uname().nodename,
+        "platform": osys.platform(),
         "cpu": {"load": load, "cores": cpus, "pct": min(100, round(load[0] / cpus * 100))},
         "ram": {"total": mem["MemTotal"], "used": mem["MemTotal"] - mem["MemAvailable"],
                 "pct": round((1 - mem["MemAvailable"] / mem["MemTotal"]) * 100)},
@@ -431,7 +420,7 @@ def health():
         "pihole": pihole_versions(),
         "plus_version": VERSION,
         "plus_update": plus_update_state(),
-        "reboot_required": os.path.exists("/var/run/reboot-required"),
+        "reboot_required": osys.reboot_required(),
         "fail2ban_banned": banned,
         "autofix": autofix_state(),
     }
@@ -440,8 +429,13 @@ def health():
 def run_system_update(pihole=True):
     if _update_job["running"]:
         return {"status": "already_running"}
+    if not osys.PKG:
+        raise ApiError(L("ב-Docker מעדכנים את ה-image, לא מתוך הממשק", "In Docker the image is updated, not from the interface"))
+
+    ui = lang()
 
     def job():
+        _tl.lang = ui
         _update_job.update(running=True, started=int(time.time()), finished=0, ok=None)
         env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
         ok = True
@@ -451,10 +445,7 @@ def run_system_update(pihole=True):
                 logf.write("  " + backup_now("pre-update")["name"] + "\n")
             except Exception as e:
                 logf.write(f"  backup failed: {e}\n")
-            cmds = [["apt-get", "update"],
-                    ["apt-get", "-y", "-o", "Dpkg::Options::=--force-confdef",
-                     "-o", "Dpkg::Options::=--force-confold", "full-upgrade"],
-                    ["apt-get", "-y", "autoremove"]]
+            cmds = osys.upgrade_commands()
             if pihole and pihole_versions()["update"]:
                 cmds.append(["pihole", "-up"])
             for cmd in cmds:
@@ -958,9 +949,9 @@ def _dns_ok():
 
 
 def _restart(unit, wait=4):
-    subprocess.run(["systemctl", "restart", unit + ".service"], capture_output=True, timeout=90)
+    osys.service("restart", unit)
     time.sleep(wait)
-    return subprocess.run(["systemctl", "is-active", "--quiet", unit + ".service"]).returncode == 0
+    return osys.active(unit)
 
 
 def run_checks(fix=False):
@@ -1017,9 +1008,9 @@ def run_checks(fix=False):
     for unit, he, en in detect_services():
         if unit == "pihole-plus":
             continue
-        if subprocess.run(["systemctl", "is-active", "--quiet", unit + ".service"]).returncode == 0:
+        if osys.active(unit):
             continue
-        if subprocess.run(["systemctl", "is-enabled", "--quiet", unit + ".service"]).returncode != 0:
+        if not osys.enabled(unit):
             continue
         if fix and _may_attempt("svc:" + unit):
             ok = _restart(unit)
@@ -1036,13 +1027,10 @@ def run_checks(fix=False):
 
     # 5. failed systemd units elsewhere on the system (report only)
     try:
-        out = subprocess.run(["systemctl", "--failed", "--plain", "--no-legend", "--no-pager"],
-                             capture_output=True, text=True, timeout=10).stdout
-        failed = [(l.split()[0][:-8] if l.split()[0].endswith(".service") else l.split()[0])
-                  for l in out.splitlines() if l.split()]
+        failed = osys.failed_services()
         if failed:
             add("failed_units", "warn", "רכיבי מערכת שנכשלו: " + ", ".join(failed[:6]), "Failed system units: " + ", ".join(failed[:6]))
-        else:
+        elif failed is not None:
             add("failed_units", "ok", "אין רכיבי מערכת שנכשלו", "No failed system units")
     except Exception:
         pass
@@ -1053,8 +1041,7 @@ def run_checks(fix=False):
     if free_pct >= 10:
         add("disk", "ok", f"מקום פנוי בדיסק: {free_pct}%", f"Free disk space: {free_pct}%")
     elif fix and _may_attempt("disk", 1):
-        subprocess.run(["apt-get", "clean"], capture_output=True, timeout=120)
-        subprocess.run(["journalctl", "--vacuum-size=200M"], capture_output=True, timeout=120)
+        osys.clean_cache()
         st = os.statvfs("/")
         new = round(st.f_bavail / st.f_blocks * 100)
         af_log(f"הדיסק כמעט מלא: נוקו מטמון עדכונים ויומנים ישנים ({free_pct}% → {new}% פנוי)",
@@ -1065,13 +1052,13 @@ def run_checks(fix=False):
 
     # 7. clock sync (DNSSEC and HTTPS need a correct clock)
     try:
-        r = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
-                           capture_output=True, text=True, timeout=5).stdout.strip()
-        if r in ("yes", ""):
+        synced = osys.clock_synced()
+        if synced:
             add("time", "ok", "שעון המערכת מסונכרן", "System clock is synchronized")
+        elif synced is None:
+            pass
         elif fix and _may_attempt("time", 1):
-            for u in ("systemd-timesyncd", "chrony", "chronyd", "ntp"):
-                subprocess.run(["systemctl", "restart", u + ".service"], capture_output=True, timeout=30)
+            osys.resync_clock()
             af_log("השעון לא היה מסונכרן; שירות הזמן הופעל מחדש", "The clock was not synchronized; time service restarted")
             add("time", "warn", "שעון המערכת לא מסונכרן (נשלחה בקשה לסנכרון)", "Clock not synchronized (re-sync requested)", True, True)
         else:
@@ -1105,7 +1092,7 @@ def run_checks(fix=False):
         pass
 
     # 10. reboot needed (never automatic)
-    if os.path.exists("/var/run/reboot-required"):
+    if osys.reboot_required():
         add("reboot", "warn", "עדכונים מחכים להפעלה מחדש של השרת", "Updates are waiting for a server reboot", True)
 
     # 11. Pi-hole Plus itself survived updates: web files, header hook, HTTPS cert, home DNS name
@@ -1165,7 +1152,7 @@ def plus_repair(issues):
     if "dns" in ids and dom:
         ensure_lan_dns(dom)
     if "csp" in ids and dom and ensure_csp(dom) and "tls" not in ids:
-        threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+        threading.Timer(2, osys.service, ("restart", "pihole-FTL")).start()
     if "tls" in ids and dom:
         try:
             subprocess.run(["cp", "-a", "/etc/pihole/tls.pem", f"{CONF_DIR}/tls.pem.replaced"])
@@ -1175,7 +1162,7 @@ def plus_repair(issues):
             subprocess.run(["chown", "pihole:pihole", "/etc/pihole/tls.pem"])
             os.chmod("/etc/pihole/tls.pem", 0o600)
             subprocess.run(["pihole-FTL", "--config", "webserver.domain", dom], capture_output=True)
-            threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+            threading.Timer(2, osys.service, ("restart", "pihole-FTL")).start()
         except Exception as e:
             log("tls repair:", e)
 
@@ -1225,7 +1212,7 @@ def backup_now(reason="manual"):
             for f in os.listdir(tmp):
                 if f.endswith(".zip"):
                     t.add(os.path.join(tmp, f), arcname="pihole-teleporter.zip")
-            t.add(CONF_DIR, arcname="pihole-plus", filter=lambda ti: None if ti.name.endswith(("/token", "/ca/certs")) else ti)
+            t.add(CONF_DIR, arcname="pihole-plus", filter=lambda ti: None if ti.name.endswith(("/token", "/ca/certs")) or ti.name in ("pihole-plus/backups", "pihole-plus/data") else ti)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     os.chmod(os.path.join(BACKUP_DIR, name), 0o600)
@@ -1274,7 +1261,7 @@ def backup_restore(body):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     af_log("שוחזר מגיבוי: " + name, "Restored from backup: " + name, kind="backup")
-    threading.Timer(1, lambda: os._exit(0)).start()  # systemd restarts the service with the restored settings
+    threading.Timer(1, lambda: os._exit(0)).start()  # the service manager restarts the service with the restored settings
     return {"ok": True}
 
 
@@ -1349,6 +1336,8 @@ def autofix_loop():
 def power(what):
     if what not in ("reboot", "shutdown"):
         raise ApiError(L("פעולה לא מוכרת", "Unknown action"))
+    if osys.CONTAINER:
+        raise ApiError(L("Pi-hole רץ ב-Docker. הפעל מחדש או כבה את המחשב המארח עצמו.", "Pi-hole runs in Docker. Restart or shut down the host machine itself."))
     if maint()["busy"]:
         raise ApiError(L("עדכון מערכת רץ עכשיו. חכה שיסתיים ואז נסה שוב, כדי לא לשבור חבילות.",
                          "A system update is running. Wait for it to finish, then try again, so no packages break."))
@@ -1356,7 +1345,7 @@ def power(what):
         af_log("השרת מופעל מחדש לבקשת המשתמש", "Server reboot requested by the user", kind="power")
     else:
         af_log("השרת כובה לבקשת המשתמש", "Server shutdown requested by the user", kind="power")
-    threading.Timer(3, lambda: subprocess.run(["systemctl", "reboot" if what == "reboot" else "poweroff"])).start()
+    threading.Timer(3, osys.power, (what,)).start()
     return {"status": "rebooting" if what == "reboot" else "shutting_down"}
 
 
@@ -1572,24 +1561,26 @@ def security_score():
     add(10, dnssec is True, "DNSSEC פעיל (הגנה מזיוף תשובות)", "DNSSEC is on (protects against forged answers)",
         "הפעל DNSSEC בהגדרות DNS", "Enable DNSSEC in DNS settings")
     upd = _updates_cache.get("count")
-    add(15, upd == 0, "המערכת מעודכנת", "The system is up to date",
-        f"התקן {upd} עדכונים ממתינים", f"Install the {upd} pending updates")
-    add(5, not os.path.exists("/var/run/reboot-required"), "אין הפעלה מחדש ממתינה", "No reboot pending",
+    if osys.PKG:
+        add(15, upd == 0, "המערכת מעודכנת", "The system is up to date",
+            f"התקן {upd} עדכונים ממתינים", f"Install the {upd} pending updates")
+    add(5, not osys.reboot_required(), "אין הפעלה מחדש ממתינה", "No reboot pending",
         "הפעל מחדש כדי להשלים עדכונים", "Reboot to finish updates")
-    f2b = subprocess.run(["systemctl", "is-active", "--quiet", "fail2ban"]).returncode == 0
-    add(10, f2b, "Fail2Ban מגן מניסיונות פריצה", "Fail2Ban guards against break-in attempts",
-        "התקן והפעל Fail2Ban", "Install and enable Fail2Ban")
-    try:
-        cfg = open("/etc/ssh/sshd_config").read()
-        cfg += "".join(open(os.path.join("/etc/ssh/sshd_config.d", f)).read()
-                       for f in os.listdir("/etc/ssh/sshd_config.d") if f.endswith(".conf"))
-        root_ok = bool(re.search(r"(?mi)^\s*PermitRootLogin\s+(no|prohibit-password)", cfg)) or not re.search(r"(?mi)^\s*PermitRootLogin\s+yes", cfg)
-    except Exception:
-        root_ok = True
-    add(10, root_ok, "התחברות root עם סיסמה חסומה ב-SSH", "SSH root password login is blocked",
-        "הגדר PermitRootLogin no ב-SSH", "Set PermitRootLogin no for SSH")
-    fw = subprocess.run(["sh", "-c", "ufw status 2>/dev/null | grep -q 'Status: active' || nft list ruleset 2>/dev/null | grep -q 'hook input'"]).returncode == 0
-    add(5, fw, "חומת אש פעילה בשרת", "A firewall is active on the server", "הפעל חומת אש (ufw)", "Turn on a firewall (ufw)")
+    if not osys.CONTAINER:  # the host takes care of these
+        f2b = osys.active("fail2ban")
+        add(10, f2b, "Fail2Ban מגן מניסיונות פריצה", "Fail2Ban guards against break-in attempts",
+            "התקן והפעל Fail2Ban", "Install and enable Fail2Ban")
+        try:
+            cfg = open("/etc/ssh/sshd_config").read()
+            cfg += "".join(open(os.path.join("/etc/ssh/sshd_config.d", f)).read()
+                           for f in os.listdir("/etc/ssh/sshd_config.d") if f.endswith(".conf"))
+            root_ok = bool(re.search(r"(?mi)^\s*PermitRootLogin\s+(no|prohibit-password)", cfg)) or not re.search(r"(?mi)^\s*PermitRootLogin\s+yes", cfg)
+        except Exception:
+            root_ok = True
+        add(10, root_ok, "התחברות root עם סיסמה חסומה ב-SSH", "SSH root password login is blocked",
+            "הגדר PermitRootLogin no ב-SSH", "Set PermitRootLogin no for SSH")
+        fw = subprocess.run(["sh", "-c", "ufw status 2>/dev/null | grep -q 'Status: active' || firewall-cmd --state >/dev/null 2>&1 || nft list ruleset 2>/dev/null | grep -q 'hook input'"]).returncode == 0
+        add(5, fw, "חומת אש פעילה בשרת", "A firewall is active on the server", "הפעל חומת אש (ufw)", "Turn on a firewall (ufw)")
     ho = _dns_handout.get("result")
     if ho:
         add(10, ho["ok"], "הראוטר נותן למכשירים רק את Pi-hole כשרת DNS",
@@ -1882,12 +1873,14 @@ _dns_handout = {"result": None, "checked": 0}
 def dns_handout_check():
     """Asks the network's DHCP server and IPv6 routers which DNS servers they give devices.
     Anything that isn't this server means devices can skip Pi-hole."""
+    if osys.bridged():
+        return None  # Docker's own network would answer, not the home's
     try:
         out = subprocess.run(["pihole-FTL", "dhcp-discover"], capture_output=True, text=True, timeout=40).stdout
     except Exception as e:
         log("dhcp-discover:", e)
         return None
-    mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split())
+    mine = own_ips()
     mine |= {"127.0.0.1", "::1"}
     seen = re.findall(r"dns-server:\s*([0-9a-fA-F:.]+)", out) + re.findall(r"Recursive DNS server \d+/\d+:\s*([0-9a-fA-F:.]+)", out)
     if not seen:
@@ -2243,18 +2236,10 @@ def maint():
         pkgs = [l.strip() for l in open("/var/run/reboot-required.pkgs") if l.strip()]
     except Exception:
         pass
-    broken = ""
-    try:
-        broken = subprocess.run(["dpkg", "--audit"], capture_output=True, text=True, timeout=20).stdout.strip()
-    except Exception:
-        pass
-    busy = bool(_update_job["running"])
-    try:  # apt/dpkg running right now (e.g. unattended upgrades)?
-        busy = busy or subprocess.run(["fuser", "/var/lib/dpkg/lock-frontend"], capture_output=True, timeout=5).returncode == 0
-    except Exception:
-        pass
+    broken = osys.packages_broken()
+    busy = bool(_update_job["running"]) or osys.packages_busy()
     return {"updates": _updates_cache["count"], "packages": _updates_cache["packages"][:40],
-            "reboot_required": os.path.exists("/var/run/reboot-required"), "reboot_pkgs": sorted(set(pkgs))[:30],
+            "reboot_required": osys.reboot_required(), "platform": osys.platform(), "reboot_pkgs": sorted(set(pkgs))[:30],
             "dpkg_broken": bool(broken), "dpkg_audit": broken[:600], "busy": busy,
             "uptime": int(float(open("/proc/uptime").read().split()[0]))}
 
@@ -2656,7 +2641,7 @@ def https_setup(body=None):
         raise ApiError(L("יצירת התעודה נכשלה: ", "Certificate request failed: ") + msg[-200:])
     ensure_lan_dns(dom)
     if ensure_csp(dom):
-        threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+        threading.Timer(2, osys.service, ("restart", "pihole-FTL")).start()
     pem = open(tmp_k).read() + open(tmp_c).read()
     cur = open("/etc/pihole/tls.pem").read() if os.path.exists("/etc/pihole/tls.pem") else ""
     if cur == pem and read_json(CONFIG_FILE, {}).get("https_domain") == dom:
@@ -2671,16 +2656,13 @@ def https_setup(body=None):
     c = read_json(CONFIG_FILE, {})
     c["https_domain"] = dom
     write_json(CONFIG_FILE, c, 0o644)
-    threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "pihole-FTL"])).start()
+    threading.Timer(2, osys.service, ("restart", "pihole-FTL")).start()
     af_log(f"HTTPS הופעל: https://{dom}/admin/", f"HTTPS enabled: https://{dom}/admin/", kind="power")
     return {"ok": True, "url": f"https://{dom}/admin/"}
 
 
 def lan_ip():
-    for ip in subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split():
-        if "." in ip and not ip.startswith(("100.", "127.", "172.17.")):
-            return ip
-    return ""
+    return osys.lan_ip()
 
 
 def dns_hosts():
@@ -2901,7 +2883,7 @@ def execute_action(a):
         af_log("עדכון רשימות החסימה התחיל", "Blocklist update started", kind="action")
         return {"status": "started"}
     if act == "restart_dns":
-        bg(["pihole", "restartdns"])
+        threading.Thread(target=osys.service, args=("restart", "pihole-FTL"), daemon=True).start() if osys.CONTAINER else bg(["pihole", "restartdns"])
         af_log("שרת ה-DNS הופעל מחדש", "DNS server restarted", kind="action")
         return {"status": "started"}
     if act == "run_autofix":
@@ -3329,10 +3311,10 @@ def _yt_save(c):
     write_json(path, c, 0o640)
     shutil.chown(path, YT_USER, YT_USER)
     if c.get("devices"):
-        subprocess.run(["systemctl", "enable", YT_UNIT], capture_output=True, timeout=30)
-        subprocess.run(["systemctl", "restart", YT_UNIT], capture_output=True, timeout=60)
+        osys.service("enable", YT_UNIT)
+        osys.service("restart", YT_UNIT)
     else:
-        subprocess.run(["systemctl", "disable", "--now", YT_UNIT], capture_output=True, timeout=60)
+        osys.service("disable", YT_UNIT)
 
 
 def _yt_id(screen_id):
@@ -3341,7 +3323,7 @@ def _yt_id(screen_id):
 
 def youtube_status():
     installed = os.path.exists(f"{YT_ENV}/bin/iSponsorBlockTV")
-    active = installed and subprocess.run(["systemctl", "is-active", YT_UNIT], capture_output=True, text=True).stdout.strip() == "active"
+    active = installed and osys.active(YT_UNIT)
     web = load_state().get("youtube_web", [])
     return {"installed": installed, "active": active, "job": dict(_yt_job),
             "tvs": [{"id": _yt_id(d["screen_id"]), "name": d.get("name") or "YouTube"} for d in _yt_conf().get("devices", [])],
@@ -3380,14 +3362,13 @@ def _yt_install():
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         if r.returncode:
             raise ApiError((r.stderr or r.stdout).strip()[-200:])
-    if sys.version_info < (3, 11):
-        raise ApiError(L("צריך Python 3.11 ומעלה בשרת", "The server needs Python 3.11 or newer"))
-    if subprocess.run(["python3", "-c", "import ensurepip"], capture_output=True).returncode:
-        sh("apt-get", "install", "-y", "-qq", "python3-venv")
-    if subprocess.run(["id", YT_USER], capture_output=True).returncode:
-        sh("useradd", "--system", "--user-group", "--home-dir", YT_DATA, "--shell", "/usr/sbin/nologin", YT_USER)
+    python = osys.python_between((3, 11), (3, 14))
+    if not python:
+        raise ApiError(L("צריך בשרת Python בגרסה 3.11 עד 3.14", "The server needs Python 3.11 to 3.14"))
+    if not osys.system_user(YT_USER, YT_DATA):
+        raise ApiError(L("יצירת משתמש המערכת נכשלה", "Creating the system user failed"))
     sh("install", "-d", "-o", YT_USER, "-g", YT_USER, "-m", "750", YT_DATA)
-    sh("python3", "-m", "venv", YT_ENV)
+    sh(python, "-m", "venv", "--clear", YT_ENV)
     sh(f"{YT_ENV}/bin/pip", "install", "-q", f"isponsorblocktv=={YT_VERSION}")
     if not _yt_conf():
         _yt_save({"devices": [], "skip_categories": ["sponsor"], "skip_count_tracking": False, "mute_ads": True, "skip_ads": True,
@@ -3552,7 +3533,7 @@ def certs_status():
         return out
     conf = read_json(BP_CONF, {})
     ca = conf.get("dir") or BP_CA
-    out["active"] = subprocess.run(["systemctl", "is-active", "--quiet", BP_UNIT]).returncode == 0
+    out["active"] = osys.active(BP_UNIT)
     out["url"] = f"http://{lan_ip() or 'pi.hole'}/ca"
     out["lang"] = conf.get("lang") or "auto"
     for f, label in (("ca-cert.pem", ""), ("apple-root.pem", "iPhone / iPad")):
@@ -3609,15 +3590,10 @@ def _wait_http(url, seconds=40):
 
 def _port_owners(port):
     """Programs other than Pi-hole and this component that hold a port (Tailscale keeps to its own address)."""
-    out = subprocess.run(["ss", "-Hltnp", f"sport = :{port}"], capture_output=True, text=True, timeout=10).stdout
-    names = set()
-    for line in out.splitlines():
-        if "%tailscale" in line or re.search(r"\s(127\.|\[::1\])\S*:\d+\s", line):
-            continue
-        m = re.search(r'\(\("([^"]+)"', line)
-        names.add(m.group(1) if m else "?")
-    ours = {"pihole-FTL"} | ({"node"} if subprocess.run(["systemctl", "is-active", "--quiet", BP_UNIT]).returncode == 0 else set())
-    return names - ours
+    ours = {"pihole-FTL"} | ({"node", "MainThread"} if osys.active(BP_UNIT) else set())
+    if osys.CONTAINER and re.search(rf"(^|[,:]){port}[a-z]*(,|$)", _ftl_conf("webserver.port")):
+        ours.add("?")  # a container may not look into FTL's process, and it is FTL's own port
+    return osys.port_owners(port) - ours
 
 
 def _refresh_ftl_base():
@@ -3628,12 +3604,17 @@ def _refresh_ftl_base():
 def _ftl_web(port, mode):
     """Move Pi-hole's web server and set how blocked names are answered, then wait until it is back."""
     # stop first: a running FTL reloads itself when its settings change, and a restart in the middle of that hangs for a minute
-    subprocess.run(["systemctl", "stop", "pihole-FTL"], capture_output=True, timeout=90)
+    # (in a container FTL can't be stopped without ending the container; there it reloads itself)
+    if not osys.CONTAINER:
+        osys.service("stop", "pihole-FTL")
     try:
         _ftl_conf("webserver.port", port)
         _ftl_conf("dns.blocking.mode", mode)
     finally:
-        subprocess.run(["systemctl", "start", "pihole-FTL"], capture_output=True, timeout=90)
+        if osys.CONTAINER:
+            time.sleep(4)
+        else:
+            osys.service("start", "pihole-FTL")
     _refresh_ftl_base()
     if not _wait_http(FTL + "/auth"):
         raise ApiError(L("ממשק Pi-hole לא עלה", "Pi-hole's web interface did not come up"))
@@ -3642,7 +3623,7 @@ def _ftl_web(port, mode):
 def _certs_stop():
     """Pi-hole gets its ports and blocking mode back. Also used by the uninstaller."""
     saved = read_json(BP_CONF, {}).get("saved") or {}
-    subprocess.run(["systemctl", "disable", "--now", BP_UNIT], capture_output=True, timeout=60)
+    osys.service("disable", BP_UNIT)
     _ftl_web(saved.get("port") or DEFAULT_PORTS, saved.get("mode") or "NULL")
     if os.path.exists(BP_CONF):
         os.remove(BP_CONF)
@@ -3674,12 +3655,15 @@ def _node_major():
 def _certs_start():
     # everything that can say "no" comes first, before anything is changed
     if _node_major() < 18:
-        subprocess.run(["apt-get", "install", "-y", "-qq", "--no-install-recommends", "nodejs"], capture_output=True, timeout=900)
+        osys.install("node")
         if _node_major() < 18:
             raise ApiError(L("צריך Node.js 18 ומעלה, והגרסה במאגר של המערכת ישנה יותר. התקן אותו ונסה שוב.",
                              "Node.js 18 or newer is needed and this system's packages are older. Install it and try again."))
     if not re.search(r"OpenSSL ([3-9]|\d\d)\.", subprocess.run(["openssl", "version"], capture_output=True, text=True).stdout):
         raise ApiError(L("צריך OpenSSL 3 ומעלה בשרת", "The server needs OpenSSL 3 or newer"))
+    if osys.bridged():
+        raise ApiError(L("ה-container רץ ברשת הפנימית של Docker ולא רואה את הבית. צריך להריץ אותו עם network_mode: host.",
+                         "The container runs on Docker's own network and can't see the home. Run it with network_mode: host."))
     if not lan_ip():
         raise ApiError(L("לא נמצאה כתובת השרת ברשת", "The server's home address was not found"))
     busy = _port_owners(80) | _port_owners(443)
@@ -3711,13 +3695,13 @@ def _certs_start():
     try:
         if new_port != port or mode.upper() not in ("IP", "IP_NODATA_AAAA"):
             _ftl_web(new_port, mode if mode.upper() in ("IP", "IP_NODATA_AAAA") else "IP")
-        subprocess.run(["systemctl", "enable", BP_UNIT], capture_output=True, timeout=30)
-        subprocess.run(["systemctl", "restart", BP_UNIT], capture_output=True, timeout=60)
+        osys.service("enable", BP_UNIT)
+        osys.service("restart", BP_UNIT)
         # Pi-hole's interface through the new front door, and https with the home certificate
         good = _wait_http("http://127.0.0.1/admin/login", 25) and subprocess.run(
             ["curl", "-sf", "-m", "10", "--cacert", f"{conf['dir']}/ca-cert.pem", "-o", "/dev/null", f"https://{lan_ip()}/ca-ok.gif"]).returncode == 0
         if not good:
-            why = subprocess.run(["journalctl", "-u", BP_UNIT, "-n", "5", "-o", "cat", "--no-pager"], capture_output=True, text=True).stdout
+            why = osys.logs(BP_UNIT)
             log("block page did not start:", why)
             raise ApiError(L("מסך החסימה לא עלה, והכול הוחזר למצב הקודם", "The block page did not start; everything was put back"))
     except Exception:
@@ -3730,6 +3714,11 @@ def _certs_start():
     if "Status: active" in fw and not re.search(r"^(443|Anywhere\s+ALLOW)", fw, re.M):
         return L("פועל ✓ אבל חומת האש (ufw) לא פותחת את פורט 443, לכן אתרים חסומים ייטענו לאט. כדי לפתוח: sudo ufw allow 443/tcp",
                  "On ✓ But the firewall (ufw) doesn't open port 443, so blocked sites will hang. To open it: sudo ufw allow 443/tcp")
+    if shutil.which("firewall-cmd") and subprocess.run(["firewall-cmd", "--state"], capture_output=True).returncode == 0 \
+            and subprocess.run(["firewall-cmd", "--query-service=https"], capture_output=True).returncode \
+            and subprocess.run(["firewall-cmd", "--query-port=443/tcp"], capture_output=True).returncode:
+        return L("פועל ✓ אבל חומת האש (firewalld) לא פותחת את פורט 443, לכן אתרים חסומים ייטענו לאט. כדי לפתוח: sudo firewall-cmd --permanent --add-service=https && sudo firewall-cmd --reload",
+                 "On ✓ But the firewall (firewalld) doesn't open port 443, so blocked sites will hang. To open it: sudo firewall-cmd --permanent --add-service=https && sudo firewall-cmd --reload")
     return L("פועל ✓ עכשיו התקן את התעודה במכשירים.", "On ✓ Now install the certificate on your devices.")
 
 
@@ -3781,7 +3770,7 @@ def certs_renew(body=None):
             for f in [ext] + [m + ".new" for m in made]:
                 if os.path.exists(f):
                     os.remove(f)
-    subprocess.run(["systemctl", "restart", BP_UNIT], capture_output=True, timeout=60)
+    osys.service("restart", BP_UNIT)
     af_log("תוקף תעודת הבית הוארך ל-20 שנה", "The home certificate was extended to 20 years", kind="action")
     return certs_status()
 
@@ -3792,7 +3781,7 @@ def certs_lang(body):
     c = read_json(BP_CONF, {})
     c["lang"] = body["lang"]
     write_json(BP_CONF, c, 0o600)
-    subprocess.run(["systemctl", "restart", BP_UNIT], capture_output=True, timeout=60)
+    osys.service("restart", BP_UNIT)
     return certs_status()
 
 
@@ -3976,14 +3965,37 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, (job_start if self.headers.get("X-Async") == "1" else answer)(ep, fn, body, _tl.lang))
 
 
+def ftl_restart_api():
+    try:
+        ftl.call("POST", "/action/restartdns")
+    except Exception as e:
+        log("restart through the API:", e)
+        return False
+    time.sleep(2)
+    return _wait_http(FTL + "/auth")
+
+
+def web_files_loop():
+    """systemd re-applies the web files by itself; elsewhere this does it after a Pi-hole update."""
+    while True:
+        time.sleep(20)
+        if osys.web_files_changed():
+            subprocess.run([APPLY], capture_output=True, timeout=60)
+
+
 def main():
     global FTL
     FTL = ftl_base()
     log("Pi-hole API at", FTL)
     os.makedirs(CONF_DIR, exist_ok=True)
     if not os.path.exists(CONFIG_FILE):
-        write_json(CONFIG_FILE, {"autofix": True, "services": [], "help": "Extra systemd services for the health page, "
+        write_json(CONFIG_FILE, {"autofix": True, "services": [], "help": "Extra services for the health page, "
                                  "e.g. {\"unit\": \"my-app\", \"label\": \"My app\"}"}, 0o644)
+    osys.ftl_restart = ftl_restart_api
+    if osys.CONTAINER:
+        threading.Thread(target=osys.container_loop, daemon=True).start()
+    if osys.INIT != "systemd":
+        threading.Thread(target=web_files_loop, daemon=True).start()
     threading.Thread(target=unblock_loop, daemon=True).start()
     threading.Thread(target=updates_loop, daemon=True).start()
     threading.Thread(target=autofix_loop, daemon=True).start()

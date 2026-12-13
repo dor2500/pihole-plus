@@ -413,6 +413,11 @@
     const box = m && m.querySelector("[data-pinfo]");
     if (!box) return;
     api("maint").then((x) => {
+      if (x.platform && !x.platform.power) { // Docker: the host machine isn't ours to restart
+        m.querySelectorAll(".pp-danger").forEach((b) => b.remove());
+        box.innerHTML = `<span><i class="fa-brands fa-docker"></i> ${T("Pi-hole רץ ב-Docker", "Pi-hole runs in Docker")}</span><small class="pp-muted">${T("את המחשב עצמו מפעילים מחדש מהמחשב המארח", "Restart the machine itself from the host")}</small>`;
+        return;
+      }
       const lines = [];
       if (x.busy) lines.push(`<b class="pp-warn-txt"><i class="fa-solid fa-hourglass-half"></i> ${T("עדכון מערכת רץ עכשיו – חכה שיסתיים לפני הפעלה מחדש", "A system update is running – wait before restarting")}</b>`);
       if (x.dpkg_broken) lines.push(`<b class="pp-warn-txt"><i class="fa-solid fa-triangle-exclamation"></i> ${T("יש חבילות במצב לא תקין – הרץ 'בדוק ותקן' לפני הפעלה מחדש", "Some packages are half-installed – run Check & fix first")}</b>`);
@@ -1494,8 +1499,8 @@
       : u.available ? T(`גרסה חדשה של Pi-hole Plus: ${u.latest}`, `New Pi-hole Plus version: ${u.latest}`)
       : u.latest ? T("Pi-hole Plus מעודכן ✓", "Pi-hole Plus is up to date ✓") : T("Pi-hole Plus", "Pi-hole Plus");
     const sub = `${T("מותקנת", "installed")} <span dir="ltr">v${esc(u.current)}</span>${u.checked ? " · " + T("נבדק ", "checked ") + ago(u.checked) : ""}${u.error ? " · " + T("הבדיקה נכשלה", "check failed") : ""}`;
-    return `<div class="pp-maint-row pp-plus-upd ${u.available ? "pp-upd-on" : ""}"><div><b>${st}</b><span class="pp-muted pp-small">${sub}</span>${u.available ? plusNotes(u) : ""}</div>
-      <div class="pp-row">${u.available && !u.running ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-pu="run" data-ver="${esc(u.latest)}"><i class="fa-solid fa-download"></i> ${T("עדכן", "Update")}</button>` : ""}
+    return `<div class="pp-maint-row pp-plus-upd ${u.available ? "pp-upd-on" : ""}"><div><b>${st}</b><span class="pp-muted pp-small">${sub}</span>${u.available ? plusNotes(u) + (u.container ? `<code dir="ltr" class="pp-cmd">docker compose build --pull --no-cache && docker compose up -d</code>` : "") : ""}</div>
+      <div class="pp-row">${u.available && !u.running && !u.container ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-pu="run" data-ver="${esc(u.latest)}"><i class="fa-solid fa-download"></i> ${T("עדכן", "Update")}</button>` : ""}
       <button class="pp-btn pp-btn-ghost pp-btn-sm" data-pu="check" title="${T("בדוק עכשיו אם יש גרסה חדשה", "Check for a new version now")}"><i class="fa-solid fa-rotate"></i> ${T("בדוק", "Check")}</button></div></div>`;
   }
   function bindPlusUpdate(root, reload) {
@@ -1536,7 +1541,7 @@
   async function offerPlusUpdate(hero) {
     let u;
     try { u = await api("plus_update"); } catch (e) { return; }
-    if (!u.available || u.running || store.get("pp_upd_skip_" + u.latest, "")) return;
+    if (!u.available || u.running || u.container || store.get("pp_upd_skip_" + u.latest, "")) return;
     const card = el(`<div class="pp-bio-offer pp-upd-offer pp-no-tr"><i class="fa-solid fa-gift"></i>
       <div><b>${T(`גרסה חדשה של Pi-hole Plus זמינה: ${esc(u.latest)}`, `A new Pi-hole Plus version is available: ${esc(u.latest)}`)}</b>
       <span class="pp-muted pp-small">${T("מותקנת", "Installed")} <span dir="ltr">v${esc(u.current)}</span></span>${plusNotes(u)}</div>
@@ -1556,7 +1561,7 @@
         const h = await api("health");
         const down = h.services.filter((s) => s.state !== "active");
         const u = h.updates;
-        let html = `<div class="pp-health-top"><div><h4>${esc(h.hostname)}</h4><span class="pp-muted">${T("פועל כבר", "Up for")} ${dur(h.uptime)}${h.temp != null ? ` · 🌡️ ${h.temp}°C` : ""}</span></div>
+        let html = `<div class="pp-health-top"><div><h4>${esc(h.hostname)}</h4><span class="pp-muted">${T("פועל כבר", "Up for")} ${dur(h.uptime)}${h.temp != null ? ` · 🌡️ ${h.temp}°C` : ""}${h.platform ? ` · <bdi>${esc(h.platform.os)}${h.platform.container ? " (Docker)" : ""}</bdi>` : ""}</span></div>
           <span class="pp-status ${down.length ? "pp-st-bad" : "pp-st-good"}">${down.length ? T(`${down.length} שירותים לא פעילים`, `${down.length} services down`) : T("הכל תקין", "All good")}</span></div>
           <div class="pp-gauges">${gauge(T("מעבד", "CPU"), h.cpu.pct, `${T("עומס", "load")} ${h.cpu.load[0]} / ${h.cpu.cores} ${T("ליבות", "cores")}`, "fa-microchip")}
           ${gauge(T("זיכרון", "Memory"), h.ram.pct, `<span dir="ltr">${fmtBytes(h.ram.used)} / ${fmtBytes(h.ram.total)}</span>`, "fa-memory")}
@@ -1565,9 +1570,9 @@
           <h5>${T("שירותים", "Services")}</h5><div class="pp-services">${h.services.map((s) => `<div class="pp-svc"><span class="pp-dot ${s.state === "active" ? "on" : s.state === "inactive" ? "off" : "bad"}"></span>${esc(s.label)}<span class="pp-muted pp-small">${s.state === "active" ? T("פעיל", "running") : esc(s.state)}</span></div>`).join("")}</div>
           <h5>${T("עדכונים ותחזוקה", "Updates & maintenance")}</h5>
           <div class="pp-maint">
-            <div class="pp-maint-row"><div><b>${u.job.running ? T("מעדכן עכשיו...", "Updating now...") : u.count == null ? T("בודק עדכונים...", "Checking...") : u.count ? T(`${u.count} עדכוני מערכת ממתינים`, `${u.count} updates pending`) : T("המערכת מעודכנת ✓", "System up to date ✓")}</b>
+            ${h.platform && !h.platform.pkg ? "" : `<div class="pp-maint-row"><div><b>${u.job.running ? T("מעדכן עכשיו...", "Updating now...") : u.count == null ? T("בודק עדכונים...", "Checking...") : u.count ? T(`${u.count} עדכוני מערכת ממתינים`, `${u.count} updates pending`) : T("המערכת מעודכנת ✓", "System up to date ✓")}</b>
               <span class="pp-muted pp-small">${u.checked ? T("נבדק ", "checked ") + ago(u.checked) : ""}${h.reboot_required ? " · " + T("נדרשת הפעלה מחדש", "reboot required") : ""}</span></div>
-              <button class="pp-btn pp-btn-primary pp-btn-sm" data-m="update" ${u.job.running || !(u.count || (h.pihole && h.pihole.update)) ? "disabled" : ""}><i class="fa-solid fa-download"></i> ${T("עדכן עכשיו", "Update now")}</button></div>
+              <button class="pp-btn pp-btn-primary pp-btn-sm" data-m="update" ${u.job.running || !(u.count || (h.pihole && h.pihole.update)) ? "disabled" : ""}><i class="fa-solid fa-download"></i> ${T("עדכן עכשיו", "Update now")}</button></div>`}
             ${h.pihole && h.pihole.components.length ? `<div class="pp-maint-row"><div><b>${h.pihole.update ? T("גרסה חדשה של Pi-hole זמינה", "A new Pi-hole version is available") : T("Pi-hole מעודכן ✓", "Pi-hole up to date ✓")}</b>
               <span class="pp-muted pp-small" dir="ltr">${h.pihole.components.map((x) => `${esc(x.name)} ${esc(x.local || "?")}${x.update ? " → " + esc(x.remote) : ""}`).join(" · ")} · Plus v${esc(h.plus_version || "")}</span></div>
               <span class="pp-status pp-st-good" title="${T("אחרי כל עדכון Pi-hole Plus מתקין את עצמו מחדש ובודק שהכל עובד", "After every update Pi-hole Plus re-applies itself and checks everything")}"><i class="fa-solid fa-shield-heart"></i> ${T("שורד עדכונים", "Survives updates")}</span></div>` : ""}

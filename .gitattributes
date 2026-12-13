@@ -5,3 +5,6 @@
 *.path text eol=lf
 *.timer text eol=lf
 *.mjs text eol=lf
+openrc/* text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf

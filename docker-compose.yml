@@ -1,0 +1,23 @@
+# Pi-hole with Pi-hole Plus:  docker compose up -d --build
+# Update both:                docker compose build --pull --no-cache && docker compose up -d
+services:
+  pihole:
+    build: https://github.com/dor2500/pihole-plus.git
+    image: pihole-plus
+    container_name: pihole
+    # The host's own network: device names, "cut off a device" and the block page need to see the home network.
+    # On Docker Desktop (Windows / Mac) remove this line and use "ports" below; those three features are then limited.
+    network_mode: host
+    # ports: ["53:53/tcp", "53:53/udp", "80:80/tcp", "443:443/tcp"]
+    environment:
+      TZ: "Etc/UTC"
+      # FTLCONF_webserver_api_password: "choose a password"   # or: docker exec -it pihole pihole setpassword
+      FTLCONF_dns_listeningMode: "ALL"
+    volumes:
+      - ./etc-pihole:/etc/pihole
+      - ./etc-pihole-plus:/etc/pihole-plus
+    cap_add:
+      - NET_ADMIN
+      - SYS_TIME
+      - SYS_NICE
+    restart: unless-stopped
