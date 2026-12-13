@@ -4,3 +4,4 @@
 *.service text eol=lf
 *.path text eol=lf
 *.timer text eol=lf
+*.mjs text eol=lf

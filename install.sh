@@ -54,8 +54,8 @@ fi
 say "installing to $DEST"
 mkdir -p "$DEST"
 [ -d "$DEST/web/fonts" ] && cp -a "$DEST/web/fonts" /tmp/pihole-plus-fonts.$$ || true
-rm -rf "$DEST/backend" "$DEST/web" "$DEST/systemd"
-cp -a "$SRC_DIR/backend" "$SRC_DIR/web" "$SRC_DIR/systemd" "$DEST/"
+rm -rf "$DEST/backend" "$DEST/web" "$DEST/systemd" "$DEST/blockpage"
+cp -a "$SRC_DIR/backend" "$SRC_DIR/web" "$SRC_DIR/systemd" "$SRC_DIR/blockpage" "$DEST/"
 cp -a "$SRC_DIR/apply.sh" "$SRC_DIR/uninstall.sh" "$SRC_DIR/install.sh" "$DEST/"
 [ -d /tmp/pihole-plus-fonts.$$ ] && { mkdir -p "$DEST/web/fonts"; cp -a /tmp/pihole-plus-fonts.$$/. "$DEST/web/fonts/"; rm -rf /tmp/pihole-plus-fonts.$$; }
 chown -R root:root "$DEST"
@@ -78,6 +78,7 @@ systemctl daemon-reload
 "$DEST/apply.sh"
 systemctl enable --now pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer >/dev/null
 systemctl restart pihole-plus.service
+systemctl try-restart pihole-plus-blockpage.service  # only if it was turned on under "Certificates"
 # OS upgrades run from a terminal re-apply too (Pi-hole updates are caught by the path unit)
 cat > /etc/apt/apt.conf.d/99pihole-plus <<'APT'
 // Pi-hole Plus: re-apply the web interface after package changes

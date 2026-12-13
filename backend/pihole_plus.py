@@ -49,7 +49,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -91,6 +91,7 @@ AUTO_ORDER = ["gemini", "groq", "cerebras", "mistral", "openrouter", "github", "
 KNOWN_SERVICES = [
     ("pihole-FTL", "Pi-hole (DNS)", "Pi-hole (DNS)"), ("pihole-plus", "Pi-hole Plus", "Pi-hole Plus"),
     ("pihole-plus-youtube", "פרסומות יוטיוב בטלוויזיה", "YouTube ads on TVs"),
+    ("pihole-plus-blockpage", "מסך חסימה ותעודת הבית", "Block page and home certificate"),
     ("unbound", "Unbound DNS", "Unbound DNS"), ("cloudflared", "Cloudflared", "Cloudflared"),
     ("plexmediaserver", "Plex", "Plex"), ("jellyfin", "Jellyfin", "Jellyfin"), ("emby-server", "Emby", "Emby"),
     ("smbd", "שיתוף קבצים (Samba)", "File sharing (Samba)"), ("nfs-server", "NFS", "NFS"),
@@ -1223,7 +1224,7 @@ def backup_now(reason="manual"):
             for f in os.listdir(tmp):
                 if f.endswith(".zip"):
                     t.add(os.path.join(tmp, f), arcname="pihole-teleporter.zip")
-            t.add(CONF_DIR, arcname="pihole-plus", filter=lambda ti: None if ti.name.endswith("/token") else ti)
+            t.add(CONF_DIR, arcname="pihole-plus", filter=lambda ti: None if ti.name.endswith(("/token", "/ca/certs")) else ti)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     os.chmod(os.path.join(BACKUP_DIR, name), 0o600)
@@ -1259,7 +1260,13 @@ def backup_restore(body):
         if os.path.isdir(src):
             for f in os.listdir(src):
                 if f != "token" and os.path.isfile(os.path.join(src, f)):
+                    if f == "blockpage.json" and not certs_on():
+                        continue  # describes ports that were set up by turning the component on; do that from its screen
                     shutil.copy2(os.path.join(src, f), os.path.join(CONF_DIR, f))
+            # the home certificate, so devices that trust it keep working on a reinstalled server
+            if os.path.isfile(os.path.join(src, "ca", "ca-key.pem")) and not os.path.exists(f"{BP_CA}/ca-key.pem"):
+                shutil.copytree(os.path.join(src, "ca"), BP_CA, dirs_exist_ok=True)
+                os.chmod(BP_CA, 0o700)
         tp = os.path.join(tmp, "pihole-teleporter.zip")
         if body.get("pihole") and os.path.isfile(tp):
             subprocess.run(["pihole-FTL", "--teleporter", tp], capture_output=True, timeout=180)
@@ -3299,12 +3306,11 @@ def ai_test(body=None):
             "reply": (r["choices"][0]["message"].get("content") or "").strip()}
 
 
-# --------------------------------------------------------------------------- HTTP
 # --------------------------------------------------------------------------- YouTube ads
 # Ads come from the same servers as the videos, so DNS alone can't block them. Two ways around that:
 #  * TVs: iSponsorBlockTV (its own user + Python environment) joins the TV's YouTube app, mutes ads and presses "Skip".
-#  * Browsers: a proxy on this server that takes the ad list out of YouTube's pages. It needs a home certificate on the
-#    device, so it is offered only where such a proxy exists (config.json "youtube_proxy": true) and per device.
+#  * Browsers: the block page service takes the ad list out of YouTube's pages. It needs the home certificate on the device,
+#    so it is switched on per device under "Certificates".
 YT_ENV, YT_DATA, YT_UNIT, YT_USER = "/opt/isponsorblocktv", "/var/lib/isponsorblocktv", "pihole-plus-youtube", "isponsorblock"
 YT_VERSION = "2.11.0"
 YT_GROUP, YT_COMMENT = "pihole-plus-youtube-browser", "pihole-plus: YouTube in the browser through the ad remover"
@@ -3336,31 +3342,35 @@ def youtube_status():
     installed = os.path.exists(f"{YT_ENV}/bin/iSponsorBlockTV")
     active = installed and subprocess.run(["systemctl", "is-active", YT_UNIT], capture_output=True, text=True).stdout.strip() == "active"
     web = load_state().get("youtube_web", [])
-    cfg = read_json(CONFIG_FILE, {})
     return {"installed": installed, "active": active, "job": dict(_yt_job),
             "tvs": [{"id": _yt_id(d["screen_id"]), "name": d.get("name") or "YouTube"} for d in _yt_conf().get("devices", [])],
-            "web": {"available": bool(cfg.get("youtube_proxy")), "macs": web}}
+            "web": {"available": certs_on(), "macs": web}}
 
 
-def _yt_run(kind, fn):
+def _run_job(job, kind, fn):
+    """Runs fn in the background; the screen follows it through job."""
     with _yt_lock:
-        if _yt_job["running"]:
+        if job["running"]:
             raise ApiError(L("כבר רצה פעולה, חכה רגע", "Something is already running, wait a moment"))
-        _yt_job.update(kind=kind, running=True, error="", msg="")
+        job.update(kind=kind, running=True, error="", msg="")
     ui = lang()
 
     def work():
         _tl.lang = ui
         try:
-            _yt_job["msg"] = fn() or ""
+            job["msg"] = fn() or ""
         except ApiError as e:
-            _yt_job["error"] = str(e)
+            job["error"] = str(e)
         except Exception as e:
-            log("youtube", kind, "failed:", repr(e))
-            _yt_job["error"] = L("הפעולה נכשלה", "It failed") + ": " + str(e)[:160]
+            log("job", kind, "failed:", repr(e))
+            job["error"] = L("הפעולה נכשלה", "It failed") + ": " + str(e)[:160]
         finally:
-            _yt_job["running"] = False
+            job["running"] = False
     threading.Thread(target=work, daemon=True).start()
+
+
+def _yt_run(kind, fn):
+    _run_job(_yt_job, kind, fn)
     return youtube_status()
 
 
@@ -3462,8 +3472,8 @@ def youtube_web_set(body):
     mac, on = str(body.get("mac") or "").lower(), bool(body.get("on"))
     if not MAC_RE.match(mac):
         raise ApiError(L("מזהה מכשיר לא תקין", "Invalid device id"))
-    if on and not read_json(CONFIG_FILE, {}).get("youtube_proxy"):
-        raise ApiError(L("לא זמין בשרת הזה", "Not available on this server"))
+    if on and not certs_on():
+        raise ApiError(L("קודם הפעל את מסך התעודות", "Turn on the certificate component first"))
     if on:
         d = next((d for d in devices()["devices"] if str(d.get("mac") or "").lower() == mac), {})
         if re.search(r"\blg\b|lge|webos|\btv\b|טלוויזיה|roku|chromecast|bravia|playstation|xbox|nintendo", f"{d.get('vendor') or ''} {d.get('name') or ''}".lower()):
@@ -3491,12 +3501,296 @@ def youtube_client(ip):
     st = load_state()
     if not IP_RE.match(ip) or not st.get("youtube_web"):
         return {"on": False}
-    out = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout
-    pairs = [(x.split()[0], x.split("lladdr ")[1].split()[0].lower()) for x in out.splitlines() if "lladdr " in x]
+    pairs = neigh_macs()
     mac = next((m for a, m in pairs if a == ip), "")
     ips = {a for a, m in pairs if m == mac} | {ip}
     busy = any(a in st.get("blocked", {}) or a in st.get("focus", {}) for a in ips)
     return {"on": mac in st["youtube_web"] and not busy}
+
+
+# --------------------------------------------------------------------------- home certificate + block page
+# blockpage/server.mjs (Node) takes ports 80/443 in front of Pi-hole's own web server. It shows the block page, hands out the
+# home certificate and takes the ads out of YouTube's pages. Off until someone turns it on under "Certificates"; turning it
+# off puts Pi-hole's port and blocking mode back as they were.
+BP_CONF, BP_UNIT, BP_CA = f"{CONF_DIR}/blockpage.json", "pihole-plus-blockpage", f"{CONF_DIR}/ca"
+CA_DAYS = 7300  # 20 years
+CERTS_FILE = "/var/lib/pihole-plus/certs.json"  # mac -> what is known about the certificate on that device
+DEFAULT_PORTS = "80o,443os,[::]:80o,[::]:443os"
+_cert_job = {"kind": "", "running": False, "error": "", "msg": ""}
+_certs_lock = threading.Lock()
+
+
+def certs_on():
+    return os.path.exists(BP_CONF)
+
+
+def _ftl_conf(key, value=None):
+    cmd = ["pihole-FTL", "--config", key] + ([value] if value is not None else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if value is not None and r.returncode:
+        raise ApiError(f"{key}: " + (r.stderr or r.stdout).strip()[-200:])
+    return r.stdout.strip()
+
+
+def _cert_info(path):
+    r = subprocess.run(["openssl", "x509", "-in", path, "-noout", "-subject", "-enddate", "-fingerprint", "-sha256", "-nameopt", "multiline"],
+                       capture_output=True, text=True, timeout=10)
+    name = re.search(r"commonName\s*=\s*(.+)", r.stdout)
+    end = re.search(r"notAfter=(.+)", r.stdout)
+    fp = re.search(r"Fingerprint=([0-9A-F:]+)", r.stdout)
+    if not (name and end and fp):
+        return None
+    return {"name": name.group(1).strip(), "fingerprint": ":".join(fp.group(1).split(":")[:8]),
+            "until": int(datetime.strptime(end.group(1).strip(), "%b %d %H:%M:%S %Y %Z").timestamp())}
+
+
+def certs_status():
+    out = {"on": certs_on(), "active": False, "job": dict(_cert_job), "url": "", "roots": [], "lang": "auto", "warn": "", "devices": {},
+           "youtube": load_state().get("youtube_web", [])}
+    if not out["on"]:
+        return out
+    conf = read_json(BP_CONF, {})
+    ca = conf.get("dir") or BP_CA
+    out["active"] = subprocess.run(["systemctl", "is-active", "--quiet", BP_UNIT]).returncode == 0
+    out["url"] = f"http://{lan_ip() or 'pi.hole'}/ca"
+    out["lang"] = conf.get("lang") or "auto"
+    for f, label in (("ca-cert.pem", ""), ("apple-root.pem", "iPhone / iPad")):
+        info = _cert_info(f"{ca}/{f}") if os.path.exists(f"{ca}/{f}") else None
+        if info:
+            out["roots"].append(dict(info, **{"for": label}))
+    if not _cert_job["running"]:
+        if not out["active"]:
+            out["warn"] = L("השירות של מסך החסימה לא פועל.", "The block page service is not running.")
+        elif _ftl_conf("dns.blocking.mode").upper() not in ("IP", "IP_NODATA_AAAA"):
+            out["warn"] = L("מצב החסימה ב-Pi-hole שונה, לכן מסך החסימה לא מופיע. הפעלה מחדש תתקן את זה.",
+                            "Pi-hole's blocking mode was changed, so the block page doesn't show. Restarting it here fixes that.")
+    out["devices"] = read_json(CERTS_FILE, {})
+    return out
+
+
+def neigh_macs():
+    """[(address, mac)] of devices the server has talked to on the home network."""
+    out = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout
+    return [(x.split()[0], x.split("lladdr ")[1].split()[0].lower()) for x in out.splitlines() if "lladdr " in x]
+
+
+def cert_seen(body):
+    """Reported by the block page service: a device downloaded the certificate, or its browser was tested for trusting it."""
+    ip = str(body.get("ip") or "")
+    mac = next((m for a, m in neigh_macs() if a == ip), "") if IP_RE.match(ip) else ""
+    if not mac:
+        return {"ok": False}
+    with _certs_lock:
+        known = read_json(CERTS_FILE, {})
+        d = known.pop(mac, {})
+        if body.get("os") in ("iPhone", "iPad", "Android", "Windows", "Mac", "Linux"):
+            d["os"] = body["os"]
+        if body.get("event") == "download":
+            d["downloaded"] = int(time.time())
+        else:
+            d.update(ok=bool(body.get("ok")), blocked=bool(body.get("blocked")), checked=int(time.time()))
+        known[mac] = d
+        write_json(CERTS_FILE, dict(list(known.items())[-200:]), 0o600)  # the most recent 200
+    return {"ok": True}
+
+
+def _wait_http(url, seconds=40):
+    for _ in range(seconds):
+        try:
+            with urllib.request.urlopen(url, timeout=4):
+                return True
+        except urllib.error.HTTPError:
+            return True  # it answers; 401/403 is fine
+        except Exception:
+            time.sleep(1)
+    return False
+
+
+def _port_owners(port):
+    """Programs other than Pi-hole and this component that hold a port (Tailscale keeps to its own address)."""
+    out = subprocess.run(["ss", "-Hltnp", f"sport = :{port}"], capture_output=True, text=True, timeout=10).stdout
+    names = set()
+    for line in out.splitlines():
+        if "%tailscale" in line or re.search(r"\s(127\.|\[::1\])\S*:\d+\s", line):
+            continue
+        m = re.search(r'\(\("([^"]+)"', line)
+        names.add(m.group(1) if m else "?")
+    ours = {"pihole-FTL"} | ({"node"} if subprocess.run(["systemctl", "is-active", "--quiet", BP_UNIT]).returncode == 0 else set())
+    return names - ours
+
+
+def _refresh_ftl_base():
+    global FTL
+    FTL = ftl_base()
+
+
+def _ftl_web(port, mode):
+    """Move Pi-hole's web server and set how blocked names are answered, then wait until it is back."""
+    # stop first: a running FTL reloads itself when its settings change, and a restart in the middle of that hangs for a minute
+    subprocess.run(["systemctl", "stop", "pihole-FTL"], capture_output=True, timeout=90)
+    try:
+        _ftl_conf("webserver.port", port)
+        _ftl_conf("dns.blocking.mode", mode)
+    finally:
+        subprocess.run(["systemctl", "start", "pihole-FTL"], capture_output=True, timeout=90)
+    _refresh_ftl_base()
+    if not _wait_http(FTL + "/auth"):
+        raise ApiError(L("ממשק Pi-hole לא עלה", "Pi-hole's web interface did not come up"))
+
+
+def _certs_stop():
+    """Pi-hole gets its ports and blocking mode back. Also used by the uninstaller."""
+    saved = read_json(BP_CONF, {}).get("saved") or {}
+    subprocess.run(["systemctl", "disable", "--now", BP_UNIT], capture_output=True, timeout=60)
+    _ftl_web(saved.get("port") or DEFAULT_PORTS, saved.get("mode") or "NULL")
+    if os.path.exists(BP_CONF):
+        os.remove(BP_CONF)
+    _services_cache["list"] = None
+
+
+def _make_ca(folder):
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    key, crt = f"{folder}/ca-key.pem", f"{folder}/ca-cert.pem"
+    if os.path.exists(key) and os.path.exists(crt):
+        return  # devices already trust this one
+    r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", str(CA_DAYS), "-keyout", key, "-out", crt,
+                        "-subj", "/CN=Pi-hole Plus Home", "-addext", "basicConstraints=critical,CA:TRUE",
+                        "-addext", "keyUsage=critical,keyCertSign,cRLSign"], capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        raise ApiError(L("יצירת התעודה נכשלה: ", "Creating the certificate failed: ") + r.stderr.strip()[-200:])
+    os.chmod(key, 0o600)
+
+
+def _node_major():
+    try:
+        return int(re.match(r"v(\d+)", subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=10).stdout).group(1))
+    except Exception:
+        return 0
+
+
+def _certs_start():
+    # everything that can say "no" comes first, before anything is changed
+    if _node_major() < 18:
+        subprocess.run(["apt-get", "install", "-y", "-qq", "--no-install-recommends", "nodejs"], capture_output=True, timeout=900)
+        if _node_major() < 18:
+            raise ApiError(L("צריך Node.js 18 ומעלה, והגרסה במאגר של המערכת ישנה יותר. התקן אותו ונסה שוב.",
+                             "Node.js 18 or newer is needed and this system's packages are older. Install it and try again."))
+    if not re.search(r"OpenSSL ([3-9]|\d\d)\.", subprocess.run(["openssl", "version"], capture_output=True, text=True).stdout):
+        raise ApiError(L("צריך OpenSSL 3 ומעלה בשרת", "The server needs OpenSSL 3 or newer"))
+    if not lan_ip():
+        raise ApiError(L("לא נמצאה כתובת השרת ברשת", "The server's home address was not found"))
+    busy = _port_owners(80) | _port_owners(443)
+    if busy:
+        raise ApiError(L("תוכנה אחרת משתמשת בפורטים 80/443: ", "Another program uses ports 80/443: ") + ", ".join(sorted(busy)))
+    if re.sub(r"[\s\[\]\"]", "", _ftl_conf("webserver.acl")):
+        raise ApiError(L("ב-Pi-hole מוגדרת רשימת כתובות מורשות לממשק (webserver.acl), והיא לא תעבוד מאחורי הרכיב הזה. לא הפעלתי.",
+                         "Pi-hole limits which addresses may open its interface (webserver.acl). That can't work behind this component, so it was not turned on."))
+    old = read_json(BP_CONF, {})
+    conf = dict(old)
+    port, mode = _ftl_conf("webserver.port"), _ftl_conf("dns.blocking.mode")
+    conf.setdefault("saved", {"port": port, "mode": mode})
+    conf.setdefault("lang", lang())
+    conf.setdefault("dir", BP_CA)
+    new_port = port
+    if {"80", "443"} & set(re.findall(r"(?:^|[,:])(\d+)[a-z]*(?=,|$)", port.replace(" ", ""))):
+        import socket
+        for n in range(8880, 8900):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", n)) != 0:
+                    conf["admin_port"], new_port = n, f"127.0.0.1:{n}o"
+                    break
+        else:
+            raise ApiError(L("לא נמצא פורט פנוי", "No free port was found"))
+    else:
+        conf["admin_port"] = int(re.search(r":(\d+)/", ftl_base()).group(1))
+    _make_ca(conf["dir"])
+    write_json(BP_CONF, conf, 0o600)
+    try:
+        if new_port != port or mode.upper() not in ("IP", "IP_NODATA_AAAA"):
+            _ftl_web(new_port, mode if mode.upper() in ("IP", "IP_NODATA_AAAA") else "IP")
+        subprocess.run(["systemctl", "enable", BP_UNIT], capture_output=True, timeout=30)
+        subprocess.run(["systemctl", "restart", BP_UNIT], capture_output=True, timeout=60)
+        # Pi-hole's interface through the new front door, and https with the home certificate
+        good = _wait_http("http://127.0.0.1/admin/login", 25) and subprocess.run(
+            ["curl", "-sf", "-m", "10", "--cacert", f"{conf['dir']}/ca-cert.pem", "-o", "/dev/null", f"https://{lan_ip()}/ca-ok.gif"]).returncode == 0
+        if not good:
+            why = subprocess.run(["journalctl", "-u", BP_UNIT, "-n", "5", "-o", "cat", "--no-pager"], capture_output=True, text=True).stdout
+            log("block page did not start:", why)
+            raise ApiError(L("מסך החסימה לא עלה, והכול הוחזר למצב הקודם", "The block page did not start; everything was put back"))
+    except Exception:
+        if not old:
+            _certs_stop()
+        raise
+    _services_cache["list"] = None
+    af_log("מסך החסימה ותעודת הבית הופעלו", "The block page and home certificate were turned on", kind="action")
+    fw = subprocess.run(["ufw", "status"], capture_output=True, text=True).stdout if shutil.which("ufw") else ""
+    if "Status: active" in fw and not re.search(r"^(443|Anywhere\s+ALLOW)", fw, re.M):
+        return L("פועל ✓ אבל חומת האש (ufw) לא פותחת את פורט 443, לכן אתרים חסומים ייטענו לאט. כדי לפתוח: sudo ufw allow 443/tcp",
+                 "On ✓ But the firewall (ufw) doesn't open port 443, so blocked sites will hang. To open it: sudo ufw allow 443/tcp")
+    return L("פועל ✓ עכשיו התקן את התעודה במכשירים.", "On ✓ Now install the certificate on your devices.")
+
+
+def _certs_off():
+    for mac in list(load_state().get("youtube_web", [])):
+        youtube_web_set({"mac": mac, "on": False})
+    _certs_stop()
+    af_log("מסך החסימה ותעודת הבית כובו", "The block page and home certificate were turned off", kind="action")
+    return L("כובה. Pi-hole חזר להגדרות הקודמות.", "Off. Pi-hole is back to its previous settings.")
+
+
+def certs_job(kind):
+    if kind == "stop" and not certs_on():
+        return certs_status()
+    _run_job(_cert_job, kind, _certs_start if kind == "start" else _certs_off)
+    return certs_status()
+
+
+def certs_renew(body=None):
+    """Restarts the 20 years of the home certificate. Same key and name, so devices that installed it earlier keep working."""
+    if not certs_on():
+        raise ApiError(L("לא זמין", "Not available"))
+    ca = read_json(BP_CONF, {}).get("dir") or BP_CA
+    ext = f"{ca}/renew.cnf"
+    made = []
+    with _certs_lock:
+        try:
+            with open(ext, "w") as f:
+                f.write("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
+            # (certificate, signed by, signer's key); the cross-signed one is the home certificate signed by the other root
+            for crt, by, key in (("ca-cert.pem", None, "ca-key.pem"), ("apple-root.pem", None, "apple-root.key"), ("ca-cross.pem", "apple-root.pem", "apple-root.key")):
+                path = f"{ca}/{crt}"
+                if not os.path.exists(path):
+                    continue
+                signer = f"{ca}/{by}.new" if by else path + ".new"
+                # a new serial number: browsers reject two different certificates with the same one
+                cmd = ["openssl", "x509", "-in", f"{ca}/ca-cert.pem.new" if by else path, "-days", str(CA_DAYS - (10 if by else 0)), "-sha256", "-set_serial", "0x4" + secrets.token_hex(15),
+                       "-clrext", "-extfile", ext, "-out", path + ".new"]
+                cmd += ["-CA", signer, "-CAkey", f"{ca}/{key}"] if by else ["-signkey", f"{ca}/{key}"]
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                made.append(path)
+                if r.returncode or subprocess.run(["openssl", "verify", "-CAfile", signer, path + ".new"], capture_output=True).returncode:
+                    log("certificate renewal failed:", crt, r.stderr[-300:])
+                    raise ApiError(L("ההארכה נכשלה, התעודה הקודמת נשארה", "Extending failed, the previous certificate was kept"))
+            for path in made:  # only now that all of them are good
+                os.chmod(path + ".new", 0o644)
+                os.replace(path + ".new", path)
+        finally:
+            for f in [ext] + [m + ".new" for m in made]:
+                if os.path.exists(f):
+                    os.remove(f)
+    subprocess.run(["systemctl", "restart", BP_UNIT], capture_output=True, timeout=60)
+    af_log("תוקף תעודת הבית הוארך ל-20 שנה", "The home certificate was extended to 20 years", kind="action")
+    return certs_status()
+
+
+def certs_lang(body):
+    if not certs_on() or body.get("lang") not in ("he", "en", "auto"):
+        raise ApiError(L("לא זמין", "Not available"))
+    c = read_json(BP_CONF, {})
+    c["lang"] = body["lang"]
+    write_json(BP_CONF, c, 0o600)
+    subprocess.run(["systemctl", "restart", BP_UNIT], capture_output=True, timeout=60)
+    return certs_status()
 
 
 READ_ONLY = {
@@ -3524,6 +3818,7 @@ READ_ONLY = {
     "ha_summary": lambda b: ha_summary(),
     "plus_update": lambda b: plus_update_check(False),
     "youtube": lambda b: youtube_status(),
+    "certs": lambda b: certs_status(),
     "youtube_client": lambda b: youtube_client(b.get("ip")),
     "diag": lambda b: diag(),
     "maint": lambda b: maint(),
@@ -3551,6 +3846,11 @@ MUTATING = {
     "youtube_add": youtube_add,
     "youtube_remove": youtube_remove,
     "youtube_web_set": youtube_web_set,
+    "certs_start": lambda b: certs_job("start"),
+    "certs_stop": lambda b: certs_job("stop"),
+    "certs_lang": certs_lang,
+    "certs_renew": certs_renew,
+    "cert_seen": cert_seen,
     "https_setup": https_setup,
     "client_diag": client_diag,
     "backup_now": lambda b: backup_now("manual"),
@@ -3659,4 +3959,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--certs-off" in sys.argv:  # used by uninstall.sh
+        if certs_on():
+            _certs_stop()
+    else:
+        main()

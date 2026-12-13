@@ -30,6 +30,8 @@ SHOTS = [
     ("devices-en", {"lang": "en", "open": "devices"}, 1440, 900, 1),
     ("check-en", {"lang": "en", "open": "check", "domain": "ads.example-tv.com"}, 1440, 900, 1),
     ("settings-en", {"lang": "en", "open": "settings"}, 1440, 900, 1),
+    ("certs-en", {"lang": "en", "open": "certs"}, 1440, 1100, 1),
+    ("certs-he", {"lang": "he", "open": "certs"}, 1440, 1100, 1),
     ("palette-en", {"lang": "en", "open": "palette", "ask": "block"}, 1440, 900, 1),
     ("power-en", {"lang": "en", "open": "power"}, 1440, 900, 1),
     # Phone screenshots: headless Chrome cannot lay out below ~500px, take them with device emulation

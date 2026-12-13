@@ -305,6 +305,7 @@
     { id: "check", icon: "fa-magnifying-glass-chart", he: "למה האתר חסום?", en: "Why is it blocked?", open: () => openCheck() },
     { id: "devices", icon: "fa-mobile-screen-button", he: "מכשירים בבית", en: "Home devices", open: openDevices },
     { id: "youtube", icon: "fa-tv", he: "יוטיוב בלי פרסומות", en: "YouTube without ads", open: openYouTube },
+    { id: "certs", icon: "fa-certificate", he: "תעודות ומסך חסימה", en: "Certificates & block page", open: openCerts },
     { id: "health", icon: "fa-heart-pulse", he: "בריאות השרת", en: "Server health", open: openHealth },
     { id: "settings", icon: "fa-sliders", he: "הגדרות Pi-hole Plus", en: "Pi-hole Plus settings", open: openSettings },
   ];
@@ -1608,10 +1609,10 @@
       c.innerHTML = `<p class="pp-muted pp-small">${T("יוטיוב שולח את הפרסומות מאותם שרתים של הסרטונים, לכן חסימת DNS לבדה לא מספיקה. כאן יש דרכים אחרות.", "YouTube sends ads from the same servers as the videos, so DNS blocking alone can't stop them. These are other ways.")}</p>
         <section><h5>${T("טלוויזיות וקונסולות", "TVs and consoles")}</h5>
         <p class="pp-small">${T("השרת משתיק פרסומות ולוחץ \"דלג\" ברגע שאפשר, ומדלג על קטעי חסות בסרטונים. פרסומת שאי אפשר לדלג עליה תוצג בלי קול.", "The server mutes ads, presses \"Skip\" as soon as it can, and skips sponsor segments. Ads that can't be skipped play muted.")}</p>
-        <div data-tv></div></section>${s.web.available ? `<section><h5>${T("מחשבים וטלפונים, בדפדפן", "Computers and phones, in the browser")}</h5>
-        <p class="pp-small">${T("השרת מוחק את הפרסומות מדפי יוטיוב בלי תוסף. לפעמים הסרטון מתחיל אחרי המתנה של כמה שניות. לא עובד באפליקציית יוטיוב.", "The server removes the ads from YouTube's pages, without an extension. Videos sometimes start after a wait of some seconds. Doesn't work in the YouTube app.")}</p>
-        <p class="pp-small"><b>${T("לפני שמפעילים:", "Before turning it on:")}</b> ${T("במכשיר חייבת להיות מותקנת תעודת הבית, אחרת יוטיוב לא ייפתח בו.", "The device must have the home certificate, or YouTube won't open on it.")} <a href="/ca" target="_blank" rel="noopener">${T("להתקנת התעודה", "Install the certificate")}</a>. ${T("כשזה פעיל, השרת רואה את דפי יוטיוב של המכשיר, כולל ההתחברות לחשבון. הוא לא שומר אותם. הפעל רק במכשירים שלך או של מי שהסכים.", "While on, the server sees this device's YouTube pages, including the account login. It doesn't store them. Turn it on only for your devices or with the owner's consent.")}</p>
-        <div data-web><div class="pp-skeleton"></div></div></section>` : ""}`;
+        <div data-tv></div></section>
+        <section><h5>${T("מחשבים וטלפונים, בדפדפן", "Computers and phones, in the browser")}</h5>
+        <div class="pp-maint-row"><div><b>${s.web.macs.length ? T(`פעיל ב-${s.web.macs.length} מכשירים`, `On for ${s.web.macs.length} device(s)`) : T("כבוי", "Off")}</b><span class="pp-muted pp-small">${T("צריך את תעודת הבית במכשיר, לכן זה מופעל במסך התעודות.", "Needs the home certificate on the device, so it is turned on in the certificates screen.")}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm" data-certs>${T("למסך התעודות", "Open certificates")}</button></div></section>`;
+      c.querySelector("[data-certs]").addEventListener("click", openCerts);
       const tv = c.querySelector("[data-tv]");
       if (!s.installed) {
         tv.appendChild(el(`<div class="pp-maint-row"><div><b>iSponsorBlockTV</b><span class="pp-muted pp-small">${T("תוכנת קוד פתוח חיצונית, תותקן בשרת", "Third-party open-source software, installed on the server")}</span></div><button class="pp-btn pp-btn-primary pp-btn-sm" data-do="youtube_install" ${busy ? "disabled" : ""}>${busy ? T("מתקין…", "Installing…") : T("התקן", "Install")}</button></div>`));
@@ -1631,22 +1632,94 @@
       }
       if (!busy && (s.job.error || s.job.msg)) tv.appendChild(el(`<p class="${s.job.error ? "pp-err" : "pp-small"}">${esc(s.job.error || s.job.msg)}</p>`));
       c.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", () => { b.disabled = true; call(b.dataset.do, {}); }));
-      if (s.web.available) webList(c.querySelector("[data-web]"), s.web.macs);
       if (busy) timer = setTimeout(load, 2500);
     }
-    let devs = null;
-    async function webList(box, macs) {
+    load();
+  }
+
+  // ------------------------------------------------------------------ certificates: block page + YouTube in the browser
+  function openCerts() {
+    const c = el(`<div class="pp-settings pp-certs pp-no-tr"><div class="pp-skeleton tall"></div></div>`);
+    openPanel("certs", T("תעודות ומסך חסימה", "Certificates & block page"), "fa-certificate", c);
+    let timer = 0, waiting = false, devs = null, last = null;
+    const call = async (ep, data) => { try { render(await api(ep, data)); } catch (e) { toast(e.message, "err"); load(); } };
+    async function load() {
+      try { render(await api("certs")); } catch (e) {
+        if (!c.isConnected) return;
+        if (waiting) { timer = setTimeout(load, 3000); return; } // Pi-hole's web server restarts while this is turned on or off
+        c.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`;
+      }
+    }
+    const does = `<ul class="pp-cert-list pp-small">
+      <li><b>${T("מסך חסימה", "Block page")}</b>: ${T("אתר חסום מציג דף ברור עם הסיבה ועם כפתור לבקשת גישה, במקום שגיאה.", "a blocked site shows a clear page with the reason and a button to ask for access, instead of an error.")}</li>
+      <li><b>${T("יוטיוב בלי פרסומות בדפדפן", "YouTube without ads in the browser")}</b>: ${T("מופעל לכל מכשיר בנפרד.", "switched on per device.")}</li></ul>`;
+    function render(s) {
+      clearTimeout(timer);
+      if (!c.isConnected) return;
+      last = s; waiting = s.job.running;
+      const busy = s.job.running;
+      const result = !busy && (s.job.error || s.job.msg) ? `<p class="${s.job.error ? "pp-err" : "pp-small"}" role="status">${esc(s.job.error || s.job.msg)}</p>` : "";
+      if (busy) {
+        c.innerHTML = `<p role="status"><i class="fa-solid fa-spinner fa-spin"></i> ${s.job.kind === "stop" ? T("מכבה ומחזיר את ההגדרות הקודמות…", "Turning off and restoring the previous settings…") : T("מפעיל. זה לוקח עד כמה דקות, והממשק יתנתק לרגע.", "Turning on. This can take a few minutes and the interface disconnects for a moment.")}</p>`;
+        timer = setTimeout(load, 3000);
+        return;
+      }
+      if (!s.on) {
+        c.innerHTML = `<p>${T("השרת יוצר תעודה משלו. מכשיר שמתקין אותה מקבל:", "The server makes its own certificate. A device that installs it gets:")}</p>${does}
+          <p class="pp-muted pp-small">${T("ההפעלה מעבירה את ממשק Pi-hole אל מאחורי הרכיב הזה (אותה כתובת) ומשנה את מצב החסימה ל-IP. אם חסר Node.js הוא יותקן. כיבוי מחזיר את ההגדרות.", "Turning it on puts Pi-hole's interface behind this component (same address) and sets the blocking mode to IP. Node.js is installed if missing. Turning it off restores the settings.")}</p>
+          <div class="pp-row"><button class="pp-btn pp-btn-primary" data-on>${T("הפעל", "Turn on")}</button></div>${result}`;
+        c.querySelector("[data-on]").addEventListener("click", async () => {
+          if (await confirmBox(T("להפעיל?", "Turn it on?"), T("ה-DNS והממשק יופעלו מחדש, והאינטרנט בבית עלול להיעצר לכמה שניות.", "DNS and the interface restart, and the internet at home may pause for some seconds."), T("הפעל", "Turn on"))) call("certs_start", {});
+        });
+        return;
+      }
+      const day = (t) => new Date(t * 1000).toLocaleDateString(HE ? "he-IL" : "en-GB");
+      c.innerHTML = `${result}${s.warn ? `<div class="pp-maint-row"><div><b class="pp-warn-txt"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(s.warn)}</b></div><button class="pp-btn pp-btn-primary pp-btn-sm" data-fix>${T("הפעל מחדש", "Restart")}</button></div>` : ""}
+        <section><h5>${T("מה התעודה נותנת", "What the certificate does")}</h5>${does}</section>
+        <section><h5>${T("התקנה במכשיר", "Install on a device")}</h5>
+        <p class="pp-small">${T("פתח את הכתובת הזאת במכשיר עצמו (באייפון ובאייפד: ב-Safari). הדף מסביר כל שלב ובודק אם ההתקנה הצליחה.", "Open this address on the device itself (on iPhone and iPad: in Safari). The page explains each step and checks that it worked.")}</p>
+        <div class="pp-maint-row"><span class="pp-cert-link">${esc(s.url)}</span><span class="pp-row" style="margin:0"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-copy>${T("העתק", "Copy")}</button><a class="pp-btn pp-btn-primary pp-btn-sm" href="${esc(s.url)}" target="_blank" rel="noopener">${T("פתח במכשיר הזה", "Open on this device")}</a></span></div></section>
+        <section><h5>${T("מכשירים", "Devices")}</h5>
+        <p class="pp-small">${T("המתג מסיר פרסומות מיוטיוב בדפדפן של המכשיר, לא באפליקציה. הסרטון מתחיל לפעמים אחרי המתנה של כמה שניות. כשהוא פעיל, השרת רואה את דפי יוטיוב של המכשיר, כולל ההתחברות לחשבון, ולא שומר אותם. הפעל רק במכשירים שלך או של מי שהסכים.", "The switch removes YouTube ads in the device's browser, not in the app. Videos sometimes start after a wait of some seconds. While on, the server sees the device's YouTube pages, including the account login, and doesn't store them. Turn it on only for your devices or with the owner's consent.")}</p>
+        <div data-devs><div class="pp-skeleton"></div></div></section>
+        <section><h5>${T("פרטי התעודה", "Certificate details")}</h5>${s.roots.map((r) => `<div class="pp-maint-row"><div><b dir="auto">${esc(r.name)}</b><span class="pp-muted pp-small">${r.for ? esc(r.for) + " · " : ""}${T("בתוקף עד", "Valid until")} ${day(r.until)}<br><span dir="ltr">${esc(r.fingerprint)}</span></span></div></div>`).join("")}
+        ${s.roots.some((r) => r.until * 1000 < Date.now() + 15 * 365 * 86400e3) ? `<div class="pp-row"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-renew>${T("הארך תוקף ל-20 שנה", "Extend to 20 years")}</button></div><p class="pp-muted pp-small">${T("מכשירים שכבר התקינו ימשיכו לעבוד עד התאריך הקודם. כדי לקבל בהם את התוקף החדש צריך להתקין שוב.", "Devices that already installed it keep working until the previous date. To get the new date on them, install it again.")}</p>` : ""}
+        <p class="pp-muted pp-small">${T("המפתח נשאר בשרת. מי ששולט בשרת יכול להתחזות לאתרים במכשירים שהתקינו את התעודה, לכן שמור על השרת ועל הגיבויים שלו.", "The key stays on the server. Whoever controls the server can impersonate sites on devices that installed the certificate, so keep the server and its backups safe.")}</p></section>
+        <section><h5>${T("הגדרות", "Settings")}</h5>
+        <div class="pp-maint-row"><div><b>${T("שפת מסך החסימה", "Block page language")}</b></div><select class="pp-input" data-lang style="width:auto" aria-label="${T("שפת מסך החסימה", "Block page language")}"><option value="auto">${T("לפי הדפדפן", "Follow the browser")}</option><option value="he">עברית</option><option value="en">English</option></select></div>
+        <div class="pp-maint-row"><div><b>${T("כיבוי", "Turn off")}</b><span class="pp-muted pp-small">${T("אתרים יישארו חסומים, בלי מסך חסימה ובלי יוטיוב נקי בדפדפן.", "Sites stay blocked, without the block page and without ad-free YouTube in the browser.")}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm" data-off>${T("כבה", "Turn off")}</button></div></section>`;
+      const fix = c.querySelector("[data-fix]"); if (fix) fix.addEventListener("click", () => call("certs_start", {}));
+      c.querySelector("[data-copy]").addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(s.url); toast(T("הועתק", "Copied"), "ok"); }
+        catch (e) { const r = document.createRange(); r.selectNodeContents(c.querySelector(".pp-cert-link")); const g = getSelection(); g.removeAllRanges(); g.addRange(r); toast(T("הכתובת סומנה, העתק אותה", "The address is selected, copy it"), "info"); }
+      });
+      const renew = c.querySelector("[data-renew]"); if (renew) renew.addEventListener("click", () => { renew.disabled = true; call("certs_renew", {}); });
+      const sel = c.querySelector("[data-lang]"); sel.value = s.lang; sel.addEventListener("change", () => call("certs_lang", { lang: sel.value }));
+      c.querySelector("[data-off]").addEventListener("click", async () => {
+        if (await confirmBox(T("לכבות את מסך החסימה?", "Turn off the block page?"), T("ה-DNS והממשק יופעלו מחדש. יוטיוב בלי פרסומות בדפדפן יכבה בכל המכשירים. הסרת התעודה עצמה נעשית בכל מכשיר.", "DNS and the interface restart. Ad-free YouTube in the browser turns off on all devices. The certificate itself is removed on each device."), T("כבה", "Turn off"), true)) call("certs_stop", {});
+      });
+      drawDevices(c.querySelector("[data-devs]"));
+    }
+    function certState(d) {
+      if (!d) return ["", "fa-circle-question", T("עוד לא נבדק", "Not checked yet")];
+      if (d.ok) return ["ok", "fa-circle-check", T("התעודה מאושרת", "Certificate trusted") + " · " + ago(d.checked)];
+      if (d.downloaded) return ["warn", "fa-download", T("הורדה, עוד לא אושרה", "Downloaded, not trusted yet") + " · " + ago(d.downloaded)];
+      return ["warn", "fa-circle-xmark", T("לא מותקנת", "Not installed") + " · " + ago(d.checked)];
+    }
+    async function drawDevices(box) {
       try { devs = devs || (await api("devices")).devices; } catch (e) { box.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; return; }
-      box.innerHTML = "";
-      // no browser to clean on TVs, consoles, printers and gadgets (still listed if already on)
-      const list = devs.filter((d) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(d.mac) && (macs.includes(d.mac.toLowerCase()) || /mobile|phone|tablet|laptop|desktop|computer|question|circle/.test(devIcon(d)))).sort((a, b) => macs.includes(b.mac.toLowerCase()) - macs.includes(a.mac.toLowerCase()));
+      const s = last, mac = (d) => String(d.mac || "").toLowerCase(), rank = (d) => (s.youtube.includes(mac(d)) ? 2 : 0) + (s.devices[mac(d)] ? 1 : 0);
+      // TVs, consoles and gadgets can't install a certificate (still listed if something is known about them)
+      const list = devs.filter((d) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac(d)) && (rank(d) || /mobile|phone|tablet|laptop|desktop|computer|question|circle/.test(devIcon(d)))).sort((a, b) => rank(b) - rank(a));
+      box.innerHTML = list.length ? "" : `<p class="pp-muted">${T("לא נמצאו מכשירים.", "No devices found.")}</p>`;
       for (const d of list) {
-        const on = macs.includes(d.mac.toLowerCase()), name = d.name || d.vendor || d.ip;
-        const r = el(`<div class="pp-maint-row"><div><b><i class="fa-solid ${devIcon(d)}"></i> ${esc(name)}</b><span class="pp-muted pp-small" dir="ltr">${esc(d.ip)}</span></div><label class="pp-switch"><input type="checkbox" ${on ? "checked" : ""} aria-label="${esc(name)}"><span></span></label></div>`);
+        const on = s.youtube.includes(mac(d)), info = s.devices[mac(d)], [cls, icon, text] = certState(info);
+        const name = d.name || (info && info.os) || d.vendor || d.ip;
+        const r = el(`<div class="pp-maint-row pp-cert-dev"><div><b><i class="fa-solid ${devIcon(d)}"></i> ${esc(name)}</b><span class="pp-muted pp-small" dir="ltr">${esc(d.ip)}</span><br><span class="pp-cert-state ${cls}"><i class="fa-solid ${icon}"></i> ${esc(text)}</span></div><label class="pp-switch"><input type="checkbox" ${on ? "checked" : ""} aria-label="${esc(T("יוטיוב בלי פרסומות", "YouTube without ads") + ": " + name)}"><span></span> <small>${T("יוטיוב נקי", "Ad-free YouTube")}</small></label></div>`);
         r.querySelector("input").addEventListener("change", async (e) => {
           const want = e.target.checked;
-          if (want && !(await confirmBox(T("להפעיל במכשיר הזה?", "Turn on for this device?"), `${name}. ${T("ודא שתעודת הבית מותקנת בו. בלעדיה יוטיוב לא ייפתח במכשיר.", "Make sure it has the home certificate. Without it YouTube won't open on the device.")}`, T("הפעל", "Turn on")))) { e.target.checked = false; return; }
-          try { const s = await api("youtube_web_set", { mac: d.mac, on: want }); macs = s.web.macs; toast(want ? T("הופעל. ייכנס לתוקף תוך כמה דקות. סגור ופתח מחדש את הדפדפן במכשיר.", "On. Takes effect within a few minutes. Close and reopen the browser on the device.") : T("כובה", "Off"), "ok"); }
+          if (want && !(info && info.ok) && !(await confirmBox(T("התעודה לא אושרה במכשיר הזה", "This device doesn't trust the certificate yet"), `${name}. ${T("בלי התעודה יוטיוב לא ייפתח בו בכלל. עדיף להתקין אותה קודם.", "Without the certificate YouTube won't open on it at all. Better install it first.")}`, T("הפעל בכל זאת", "Turn on anyway"), true))) { e.target.checked = false; return; }
+          try { s.youtube = (await api("youtube_web_set", { mac: d.mac, on: want })).web.macs; toast(want ? T("הופעל. ייכנס לתוקף תוך כמה דקות. סגור ופתח מחדש את הדפדפן במכשיר.", "On. Takes effect within a few minutes. Close and reopen the browser on the device.") : T("כובה", "Off"), "ok"); }
           catch (err) { e.target.checked = !want; toast(err.message, "err"); }
         });
         box.appendChild(r);
@@ -1791,5 +1864,5 @@
     if (c) openCheck(c[1]);
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
+  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();

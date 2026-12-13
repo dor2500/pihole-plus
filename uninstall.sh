@@ -20,9 +20,11 @@ if [ -s /etc/pihole-plus/state.json ] && systemctl is-active --quiet pihole-plus
   done
 fi
 
+# give ports 80/443 back to Pi-hole
+python3 /opt/pihole-plus/backend/pihole_plus.py --certs-off || echo "could not restore Pi-hole's web port: run  sudo pihole-FTL --config webserver.port '80o,443os,[::]:80o,[::]:443os'" >&2
 systemctl disable --now pihole-plus-youtube.service pihole-plus.service pihole-plus-apply.path pihole-plus-apply.timer 2>/dev/null || true
 rm -rf /opt/isponsorblocktv /var/lib/isponsorblocktv; userdel isponsorblock 2>/dev/null || true
-rm -f /etc/systemd/system/pihole-plus-youtube.service /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
+rm -f /etc/systemd/system/pihole-plus-blockpage.service /etc/systemd/system/pihole-plus-youtube.service /etc/systemd/system/pihole-plus.service /etc/systemd/system/pihole-plus-apply.service \
       /etc/systemd/system/pihole-plus-apply.path /etc/systemd/system/pihole-plus-apply.timer
 systemctl daemon-reload
 rm -f /etc/apt/apt.conf.d/99pihole-plus
@@ -30,5 +32,5 @@ rm -f /etc/apt/apt.conf.d/99pihole-plus
 HDR=/var/www/html/admin/scripts/lua/header.lp
 [ -f "$HDR" ] && sed -i '/<!-- PIHOLE-PLUS START -->/,/<!-- PIHOLE-PLUS END -->/d' "$HDR"
 rm -rf /var/www/html/admin/plus /var/lib/pihole-plus /opt/pihole-plus
-if [ "$PURGE" = 1 ]; then rm -rf /etc/pihole-plus; else echo "settings kept in /etc/pihole-plus (use --purge to delete)"; fi
+if [ "$PURGE" = 1 ]; then rm -rf /etc/pihole-plus; echo "remove the home certificate from devices that installed it"; else echo "settings kept in /etc/pihole-plus (use --purge to delete)"; fi
 echo "Pi-hole Plus removed. The Pi-hole group 'pihole-plus-no-internet' is left in place (it is empty); delete it under Groups if you like."

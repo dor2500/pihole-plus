@@ -1,0 +1,19 @@
+[Unit]
+Description=Pi-hole Plus: block page, home certificate and YouTube ad remover
+After=network-online.target pihole-FTL.service
+Wants=network-online.target
+ConditionPathExists=/etc/pihole-plus/blockpage.json
+
+[Service]
+ExecStart=/usr/bin/env node /opt/pihole-plus/blockpage/server.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/pihole-plus
+MemoryMax=500M
+
+[Install]
+WantedBy=multi-user.target

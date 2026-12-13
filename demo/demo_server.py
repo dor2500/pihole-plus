@@ -5,7 +5,7 @@ so the UI can be previewed and screenshotted without a real Pi-hole.
     python demo/demo_server.py  [--port 8799] [--data demo/data]
 
 demo/data must contain capture.json (recorded pages + API answers) and admin/ (Pi-hole's static web files).
-URL parameters on page requests: lang=he|en, theme=dark|light, open=ai|check|devices|health|settings, ask=<question>
+URL parameters on page requests: lang=he|en, theme=dark|light, open=ai|check|devices|youtube|certs|health|settings, ask=<question>
 """
 import argparse
 import json
@@ -19,6 +19,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "..", "web")
 LANG = {"v": "he"}
+CERTS = {}  # state of the certificates screen while the demo runs
 
 
 def load(data_dir):
@@ -188,7 +189,20 @@ def plus_api(ep, body):
         return {"score": round(sum(i["got"] for i in out) / sum(i["pts"] for i in out) * 100), "items": out}
     if ep.startswith("youtube"):
         return {"installed": True, "active": True, "job": {"kind": "", "running": False, "error": "", "msg": ""},
-                "tvs": [{"id": "a1", "name": "טלוויזיה בסלון" if he else "Living room TV"}], "web": {"available": False, "macs": []}}
+                "tvs": [{"id": "a1", "name": "טלוויזיה בסלון" if he else "Living room TV"}], "web": {"available": True, "macs": ["02:00:00:00:00:03"]}}
+    if ep.startswith("certs") or ep == "youtube_web_set":
+        off = CERTS.setdefault("off", False)
+        if ep in ("certs_stop", "certs_start"):
+            CERTS["off"] = off = ep == "certs_stop"
+        macs = CERTS.setdefault("yt", ["02:00:00:00:00:03"])
+        if ep == "youtube_web_set":
+            macs[:] = [m for m in macs if m != body["mac"]] + ([body["mac"]] if body["on"] else [])
+            return {"web": {"available": True, "macs": macs}}
+        return {"on": not off, "active": not off, "job": {"kind": "", "running": False, "error": "", "msg": ""}, "url": "http://192.168.1.10/ca",
+                "roots": [{"name": "Pi-hole Plus Home", "fingerprint": "4B:1E:90:C7:22:5D:A8:3F", "until": now + 7290 * 86400, "for": ""}],
+                "lang": "auto", "warn": "", "youtube": macs, "devices": {
+                    "02:00:00:00:00:03": {"os": "Windows", "ok": True, "blocked": True, "checked": now - 1800},
+                    "02:00:00:00:00:02": {"os": "iPhone", "downloaded": now - 600, "ok": False, "blocked": False, "checked": now - 500}}}
     if ep == "wa_enable":
         return {"ok": True, "enabled": True}
     if ep == "wa_status":
@@ -261,7 +275,7 @@ class Handler(SimpleHTTPRequestHandler):
         after = "<style>.pp-sheet,.pp-overlay,.pp-toast{transition:none!important;animation:none!important}</style>"
         if qs.get("open"):
             after += "<script>addEventListener('load',()=>setTimeout(()=>{location.hash='';var P=window.PiholePlus;var t=%s;" \
-                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
+                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,youtube:P.openYouTube,certs:P.openCerts,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
                      "var q=%s;if(q&&t==='ai')setTimeout(()=>{var a=document.querySelector('.pp-chat textarea');a.value=q;" \
                      "a.form.requestSubmit();},400);},300));</script>" % (
                          json.dumps(qs["open"][0]), json.dumps(qs.get("domain", ["ads.example-tv.com"])[0]), json.dumps(qs.get("ask", [""])[0]))
