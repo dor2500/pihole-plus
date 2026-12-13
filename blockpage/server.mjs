@@ -654,9 +654,12 @@ function renderCaPage(he, lan) {
       <li>${t(`הגדרות ${go} אבטחה ופרטיות ${go} הגדרות אבטחה נוספות ${go} <b>התקנה מאחסון</b> ${go} "אישור CA" ${go} בחר את הקובץ שהורד.`, `Settings ${go} Security &amp; privacy ${go} More security settings ${go} <b>Install from device storage</b> ${go} "CA certificate" ${go} pick the downloaded file.`)}</li>
       <li>${t('אם אין את זה: חפש בהגדרות "CA" או "תעודה".', 'Not there? Search the settings for "CA" or "certificate".')}</li></ol></details>
     <details id="d-win"><summary>Windows</summary><ol>
-      <li><a class="btn" href="/ca.crt">${t('הורד תעודה', 'Download certificate')}</a> ${t('ופתח את הקובץ.', 'and open the file.')}</li>
-      <li>${t(`"התקן אישור" ${go} מחשב מקומי ${go} "מקם את כל האישורים במאגר הבא" ${go} <b>רשויות אישורים בסיסיות מהימנות</b> ${go} סיום.`, `"Install Certificate" ${go} Local Machine ${go} "Place all certificates in the following store" ${go} <b>Trusted Root Certification Authorities</b> ${go} Finish.`)}</li>
-      <li>${t(`סגור ופתח מחדש את הדפדפן. ב-Firefox: הגדרות ${go} פרטיות ואבטחה ${go} אישורים ${go} ייבוא.`, `Close and reopen the browser. In Firefox: Settings ${go} Privacy &amp; Security ${go} Certificates ${go} Import.`)}</li></ol></details>
+      <li>${t(`לחץ על התחל, כתוב <b dir="ltr">cmd</b>, ובחר <b>הפעל כמנהל</b>.`, 'Press Start, type <b>cmd</b> and choose <b>Run as administrator</b>.')}</li>
+      <li>${t('הדבק את השורה הזאת בחלון ולחץ Enter:', 'Paste this line into the window and press Enter:')}
+        <code id="win-cmd" style="display:block;text-align:left;padding:10px;margin:8px 0;overflow-wrap:anywhere;user-select:all">curl.exe -s http://${lan}/ca.crt -o "%TEMP%\\ca.crt" &amp;&amp; certutil.exe -addstore -f Root "%TEMP%\\ca.crt"</code>
+        <button class="btn" id="win-copy" type="button">${t('העתק', 'Copy')}</button></li>
+      <li>${t('כשכתוב <b dir="ltr">completed successfully</b>, סגור את כל חלונות הדפדפן, פתח מחדש וחזור לכאן.', 'When it says <b>completed successfully</b>, close all browser windows, open the browser again and come back here.')}</li></ol>
+      <p style="margin:10px 0 0">${t(`<b>Firefox:</b> יש לו רשימה משלו. <a class="btn" href="/ca.crt">הורד תעודה</a> ואז הגדרות ${go} פרטיות ואבטחה ${go} אישורים ${go} ייבוא.`, `<b>Firefox</b> keeps its own list: <a class="btn" href="/ca.crt">Download certificate</a>, then Settings ${go} Privacy &amp; Security ${go} Certificates ${go} Import.`)}</p></details>
     <details id="d-mac"><summary>Mac</summary><ol>
       <li><a class="btn" href="/ca.crt">${t('הורד תעודה', 'Download certificate')}</a> ${t('ופתח אותה (נפתח "גישה למחזיק מפתחות").', 'and open it (Keychain Access opens).')}</li>
       <li>${t('לחיצה כפולה על', 'Double-click')} <b dir="ltr">${ca}</b> ${go} ${t('"אמון" ← "בעת שימוש באישור זה": <b>תמיד לסמוך</b>.', '"Trust" → "When using this certificate": <b>Always Trust</b>.')}</li></ol></details>
@@ -675,6 +678,8 @@ function renderCaPage(he, lan) {
       `<ol><li>Leave Safari and open <b>Settings</b>. At the top, under your name: <b>Profile Downloaded</b>. Check that it is called <b>${apple}</b> ${go} Install ${go} passcode ${go} Install.</li><li>Settings ${go} General ${go} About ${go} last row ${go} turn on <b>${apple}</b> ${go} Continue.</li><li>Come back here. The page checks by itself.</li></ol>`)}<a class="btn" href="/home-root.cer">${t('הורד שוב', 'Download again')}</a>`,
     get: `<a class="btn big" href="/home-root.cer">${t('לחץ כאן להורדת התעודה', 'Tap here to download the certificate')}</a><p>${t('Safari ישאל אם לאפשר הורדת פרופיל. לחץ <b>אפשר</b>, ואז חזור לכאן לשלב הבא.', 'Safari asks whether to allow a profile download. Tap <b>Allow</b>, then come back here for the next step.')}</p>`,
     appleFinger: finger(appleRoot),
+    copied: t('הועתק ✓', 'Copied ✓'),
+    select: t('השורה סומנה, העתק אותה', 'The line is selected, copy it'),
   })};
     const ua = navigator.userAgent, id = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'd-ios' : /Android/.test(ua) ? 'd-android' : /Windows/.test(ua) ? 'd-win' : /Macintosh/.test(ua) ? 'd-mac' : '';
     if (id === 'd-ios') document.getElementById('finger').textContent = S.appleFinger;
@@ -694,6 +699,11 @@ function renderCaPage(he, lan) {
       if (id === 'd-ios') iosSteps(a);
       // over https on the address itself a clicked-through warning would look like trust: don't report that
       if (location.protocol === 'http:' || location.hostname === ${js(SECURE_NAME)}) new Image().src = '/ca-report?a=' + a + '&b=' + b + '&t=' + Date.now();
+    };
+    document.getElementById('win-copy').onclick = (e) => { // the page is plain http, where browsers have no clipboard API
+      const r = document.createRange(); r.selectNodeContents(document.getElementById('win-cmd'));
+      const g = getSelection(); g.removeAllRanges(); g.addRange(r);
+      e.target.textContent = document.execCommand('copy') ? S.copied : S.select;
     };
     check(); document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
     if (id) { const d = document.getElementById(id); d.open = true; d.parentNode.insertBefore(d, document.querySelector('details')); }
