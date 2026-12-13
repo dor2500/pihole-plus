@@ -1,6 +1,8 @@
 <?
 -- Pi-hole Plus proxy: Pi-hole serves this page only to logged-in users (FTL allows GET only).
--- Request: api?ep=<endpoint>[&m=p&d=<url-encoded JSON>]  + header X-CSRF-TOKEN.
+-- Request: api?ep=<endpoint>[&m=p&d=<url-encoded JSON>][&a=1]  + header X-CSRF-TOKEN.
+-- a=1: anything slow is answered with a job number and fetched later. FTL holds a lock while this page runs that its own
+-- /api needs, so a page waiting for a backend that waits for /api would stall the whole web interface.
 -- Forwards to the local backend (127.0.0.1:8095) with a shared token.
 local function fail(msg) mg.write('{"error":"' .. msg .. '"}') end
 local h = mg.request_info.http_headers or {}
@@ -18,16 +20,28 @@ local tf = io.open("/etc/pihole-plus/token", "r")
 local tok = tf and tf:read("*l") or ""
 if tf then tf:close() end
 tok = tok:gsub("[^0-9a-f]", "")
-math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
-local fn = "/var/lib/pihole-plus/tmp/req-" .. tostring(math.random(100000000, 999999999)) .. ".json"
+-- a name no other request has: with a clock-seeded random two simultaneous requests got the same file
+local rf = io.open("/dev/urandom", "rb")
+local rnd = rf and rf:read(12)
+if rf then rf:close() end
+if not rnd then return fail("tmp") end
+local fn = "/var/lib/pihole-plus/tmp/req-" .. rnd:gsub(".", function(c) return string.format("%02x", c:byte()) end) .. ".json"
 local f = io.open(fn, "w")
 if not f then return fail("tmp") end
 f:write(body)
 f:close()
 local cmd = "curl -s -m 170 -X POST -H 'Content-Type: application/json' -H 'X-Lang: " .. lang ..
   "' -H 'X-Orig-Method: " .. method ..
+  "' -H 'X-Async: " .. ((qs:match("&a=1") and "1") or "0") ..
   "' -H 'X-Plus-Token: " .. tok .. "' --data-binary @" .. fn .. " http://127.0.0.1:8095/" .. ep
-local p = io.popen(cmd)
+-- with several requests at once FTL sometimes fails to start the command; nothing has run then, so it is safe to try again
+local p
+for i = 1, 40 do
+  p = io.popen(cmd)
+  if p then break end
+  local t = os.clock() + 0.005
+  while os.clock() < t do end
+end
 local out = p and p:read("*a") or ""
 if p then p:close() end
 os.remove(fn)

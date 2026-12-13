@@ -18,18 +18,29 @@
   const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
   const csrf = () => { const m = document.querySelector('meta[name="csrf-token"]'); return m ? m.content : ""; };
 
+  // Slow requests answer with a job number first (a waiting page would stall Pi-hole's web server), and are asked for again.
   async function api(ep, data) {
+    let j = await apiOnce(ep, data);
+    for (let wait = 150; j && j.pp_job; wait = Math.min(1000, wait * 1.5)) {
+      await new Promise((r) => setTimeout(r, wait));
+      j = await apiOnce("job", { id: j.pp_job });
+    }
+    return j;
+  }
+  const offline = (msg) => Object.assign(new Error(msg), { offline: true });
+  async function apiOnce(ep, data) {
     let url = WEBHOME + "plus/api?ep=" + ep + "&lang=" + (HE ? "he" : "en");
     if (data !== undefined) url += "&m=p&d=" + encodeURIComponent(JSON.stringify(data));
-    url += "&_=" + Date.now();
+    url += "&a=1&_=" + Date.now();
     let r;
     try { r = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() } }); }
-    catch (e) { throw new Error(T("אין חיבור לשרת", "No connection to the server")); }
+    catch (e) { throw offline(T("אין חיבור לשרת", "No connection to the server")); }
     if (r.redirected && /login/.test(r.url)) throw new Error(T("צריך להתחבר מחדש", "Please log in again"));
     const txt = await r.text();
     let j;
-    try { j = JSON.parse(txt); } catch (e) { throw new Error(T("תשובה לא תקינה מהשרת", "Invalid server reply")); }
-    if (j && j.error && !j.need_key) throw new Error(j.error === "service unavailable" ? T("שירות Pi-hole Plus לא זמין", "Pi-hole Plus service unavailable") : j.error);
+    try { j = JSON.parse(txt); } catch (e) { throw offline(T("תשובה לא תקינה מהשרת", "Invalid server reply")); }
+    if (j && j.error === "service unavailable") throw offline(T("שירות Pi-hole Plus לא זמין", "Pi-hole Plus service unavailable"));
+    if (j && j.error && !j.need_key) throw new Error(j.error);
     return j;
   }
 
@@ -1484,7 +1495,7 @@
       : u.latest ? T("Pi-hole Plus מעודכן ✓", "Pi-hole Plus is up to date ✓") : T("Pi-hole Plus", "Pi-hole Plus");
     const sub = `${T("מותקנת", "installed")} <span dir="ltr">v${esc(u.current)}</span>${u.checked ? " · " + T("נבדק ", "checked ") + ago(u.checked) : ""}${u.error ? " · " + T("הבדיקה נכשלה", "check failed") : ""}`;
     return `<div class="pp-maint-row pp-plus-upd ${u.available ? "pp-upd-on" : ""}"><div><b>${st}</b><span class="pp-muted pp-small">${sub}</span>${u.available ? plusNotes(u) : ""}</div>
-      <div class="pp-row">${u.available && !u.running ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-pu="run"><i class="fa-solid fa-download"></i> ${T("עדכן", "Update")}</button>` : ""}
+      <div class="pp-row">${u.available && !u.running ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-pu="run" data-ver="${esc(u.latest)}"><i class="fa-solid fa-download"></i> ${T("עדכן", "Update")}</button>` : ""}
       <button class="pp-btn pp-btn-ghost pp-btn-sm" data-pu="check" title="${T("בדוק עכשיו אם יש גרסה חדשה", "Check for a new version now")}"><i class="fa-solid fa-rotate"></i> ${T("בדוק", "Check")}</button></div></div>`;
   }
   function bindPlusUpdate(root, reload) {
@@ -1495,21 +1506,21 @@
         catch (e) { toast(e.message, "err"); b.disabled = false; }
         return;
       }
-      const u = await api("plus_update").catch(() => null);
-      if (u) runPlusUpdate(u);
+      runPlusUpdate({ latest: b.dataset.ver });
     }));
   }
   async function runPlusUpdate(u) {
     if (!(await confirmBox(T(`לעדכן את Pi-hole Plus ל-${u.latest}?`, `Update Pi-hole Plus to ${u.latest}?`),
       T("לפני העדכון נשמר גיבוי של ההגדרות. הממשק יופעל מחדש לכמה שניות; האינטרנט בבית לא נפגע.", "Your settings are backed up first. The interface restarts for a few seconds; home internet is not affected."),
       T("עדכן עכשיו", "Update now")))) return;
-    try { await api("plus_update_run", {}); } catch (e) {
-      // the service may restart before it answers; only a refusal that came back as a message stops here
-      if (e.message && !/fetch|network|timed? ?out|50[234]/i.test(e.message)) { toast(e.message, "err"); return; }
-    }
     const o = el(`<div class="pp-overlay pp-open pp-wait"><div class="pp-confirm"><div class="pp-spinner"></div><h4>${T(`מעדכן את Pi-hole Plus ל-${esc(u.latest)}…`, `Updating Pi-hole Plus to ${esc(u.latest)}…`)}</h4><p class="pp-muted" data-s></p></div></div>`);
     document.body.appendChild(o);
     const t0 = Date.now();
+    o.querySelector("[data-s]").textContent = T("שומר גיבוי…", "Saving a backup…");
+    try { await api("plus_update_run", {}); } catch (e) {
+      // the service may restart before it answers; only a refusal that came back as a message stops here
+      if (!e.offline) { o.remove(); toast(e.message, "err"); return; }
+    }
     const tick = async () => {
       const sec = Math.round((Date.now() - t0) / 1000);
       o.querySelector("[data-s]").textContent = T(`עברו ${sec} שניות`, `${sec} seconds`);

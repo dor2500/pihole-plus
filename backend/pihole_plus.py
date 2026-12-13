@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.error
@@ -292,7 +293,7 @@ def plus_update_check(force=False):
         if not re.fullmatch(r"v?\d+\.\d+(\.\d+)?", tag):
             raise ValueError("unexpected release tag " + tag[:40])
         latest = tag.lstrip("v")
-        notes = [re.sub(r"^[-*]\s*", "", ln).strip()[:160] for ln in (rel.get("body") or "").splitlines()
+        notes = [textwrap.shorten(re.sub(r"^[-*]\s*", "", ln).strip(), 400, placeholder="…") for ln in (rel.get("body") or "").splitlines()
                  if re.match(r"^\s*[-*]\s+\S", ln)]
         _plus_upd.update(checked=time.time(), latest=latest, tag=tag, notes=notes[:8], url=rel.get("html_url"), error=None)
         if _vtuple(latest) > _vtuple(VERSION) and load_state().get("plus_update_notified") != latest:
@@ -3869,6 +3870,57 @@ MUTATING = {
 }
 
 
+# Slow requests that came through Pi-hole's Lua page: the page gets a job number at once and the browser asks again (see api.lp).
+_jobs = {}
+_jobs_lock = threading.Lock()
+JOB_WAIT = 0.12  # seconds the Lua page may be held
+
+
+def answer(ep, fn, body, language):
+    """Runs one endpoint and returns the JSON object to send."""
+    _tl.lang = language
+    try:
+        return fn(body)
+    except ApiError as e:
+        if ep.startswith("wa_") or ep.startswith("https_"):
+            log("request", ep, "failed:", e)
+        if str(e) == "NEED_KEY":
+            return {"need_key": True, "error": L("צריך להגדיר ספק AI בהגדרות Pi-hole Plus", "Set up an AI provider in Pi-hole Plus settings")}
+        return {"error": str(e)}
+    except Exception as e:
+        log("error in", ep, repr(e))
+        return {"error": L("שגיאה פנימית: ", "Internal error: ") + str(e)}
+
+
+def job_start(ep, fn, body, language):
+    job = {"done": threading.Event(), "t": time.time(), "result": None}
+
+    def work():
+        job["result"] = answer(ep, fn, body, language)
+        job["t"] = time.time()
+        job["done"].set()
+    threading.Thread(target=work, daemon=True).start()
+    if job["done"].wait(JOB_WAIT):
+        return job["result"]
+    jid = secrets.token_hex(12)
+    with _jobs_lock:
+        for k in [k for k, j in _jobs.items() if j["done"].is_set() and time.time() - j["t"] > 300]:
+            del _jobs[k]
+        _jobs[jid] = job
+    return {"pp_job": jid}
+
+
+def job_result(body):
+    jid = str(body.get("id") or "")
+    with _jobs_lock:
+        job = _jobs.get(jid)
+        if job and job["done"].is_set():
+            del _jobs[jid]
+    if not job:
+        return {"error": L("הפעולה נקטעה, נסה שוב", "The request was interrupted, try again")}
+    return job["result"] if job["done"].is_set() else {"pp_job": jid}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -3910,6 +3962,8 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         method = self.headers.get("X-Orig-Method", "POST")
         _tl.lang = "en" if self.headers.get("X-Lang") == "en" else "he"
+        if ep == "job":
+            return self._send(200, job_result(body))
         fn = READ_ONLY.get(ep)
         if fn is None:
             fn = MUTATING.get(ep)
@@ -3919,18 +3973,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(405, {"error": "POST required"})
         if ep.startswith("wa_") or ep.startswith("https_"):
             log("request", ep, "rp=" + str(body.get("rp", "")), "origin=" + str(body.get("origin", "")))
-        try:
-            self._send(200, fn(body))
-        except ApiError as e:
-            if ep.startswith("wa_") or ep.startswith("https_"):
-                log("request", ep, "failed:", e)
-            if str(e) == "NEED_KEY":
-                self._send(200, {"need_key": True, "error": L("צריך להגדיר ספק AI בהגדרות Pi-hole Plus", "Set up an AI provider in Pi-hole Plus settings")})
-            else:
-                self._send(200, {"error": str(e)})
-        except Exception as e:
-            log("error in", ep, repr(e))
-            self._send(200, {"error": L("שגיאה פנימית: ", "Internal error: ") + str(e)})
+        self._send(200, (job_start if self.headers.get("X-Async") == "1" else answer)(ep, fn, body, _tl.lang))
 
 
 def main():
