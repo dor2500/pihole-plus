@@ -3653,8 +3653,10 @@ def _make_ca(folder):
     key, crt = f"{folder}/ca-key.pem", f"{folder}/ca-cert.pem"
     if os.path.exists(key) and os.path.exists(crt):
         return  # devices already trust this one
+    # made here, never shipped: every install has its own key. The name tells two homes apart and says nothing about this one.
+    name = "Pi-hole Plus Home " + secrets.token_hex(2).upper()
     r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", str(CA_DAYS), "-keyout", key, "-out", crt,
-                        "-subj", "/CN=Pi-hole Plus Home", "-addext", "basicConstraints=critical,CA:TRUE",
+                        "-subj", "/CN=" + name, "-addext", "basicConstraints=critical,CA:TRUE",
                         "-addext", "keyUsage=critical,keyCertSign,cRLSign"], capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise ApiError(L("יצירת התעודה נכשלה: ", "Creating the certificate failed: ") + r.stderr.strip()[-200:])

@@ -7,6 +7,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -35,18 +36,29 @@ const plainIp = (a) => String(a || '').replace(/^::ffff:/, '').replace(/%.*$/, '
 const hostOf = (h) => { const s = String(h || '').toLowerCase(); return s.startsWith('[') ? s.slice(1).split(']')[0] : s.split(':')[0]; };
 // ---- this server's own addresses and names ----
 const VIRTUAL = /^(tailscale|lo|docker|br-|veth|virbr|wg|tun)/;
-let ownIps = new Set(), homeIps = [];
+let ownIps = new Set(), homeIps = [], nearby = null;
 function readIps() {
-  const all = new Set(['127.0.0.1', '::1']), home = [];
+  const all = new Set(['127.0.0.1', '::1']), home = [], near = new net.BlockList();
+  for (const [a, n] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['127.0.0.0', 8], ['169.254.0.0', 16], ['100.64.0.0', 10]]) near.addSubnet(a, n, 'ipv4');
+  for (const [a, n] of [['::1', 128], ['fe80::', 10], ['fc00::', 7]]) near.addSubnet(a, n, 'ipv6');
   for (const [name, list] of Object.entries(os.networkInterfaces())) {
     for (const a of list || []) {
       const ip = plainIp(a.address).toLowerCase(); all.add(ip);
+      // public addresses of this home: its IPv6 range (routers get a /56 or so and hand out /64 parts), or its public IPv4 subnet
+      const bits = Number(String(a.cidr || '').split('/')[1]);
+      if (/^[23][0-9a-f]{3}:/.test(ip)) near.addSubnet(ip, Math.min(bits || 64, 56), 'ipv6'); else if (ip.includes('.') && bits >= 16) near.addSubnet(ip, bits, 'ipv4');
       if (!VIRTUAL.test(name) && !a.internal && !/^(fe80|169\.254)/.test(ip)) home.push(ip);
     }
   }
-  ownIps = all; homeIps = home;
+  ownIps = all; homeIps = home; nearby = near;
 }
 readIps();
+// Nothing here is meant for the internet: if the router lets outside connections in, they are dropped unanswered.
+const fromHome = (sock) => {
+  const ip = plainIp(sock.remoteAddress);
+  if (CONF.allow_internet || !ip || nearby.check(ip, ip.includes(':') ? 'ipv6' : 'ipv4')) return true;
+  sock.destroy(); return false;
+};
 const lanIp = () => (homeIps.includes(CONF.lan_ip) && CONF.lan_ip) || homeIps.find((a) => a.includes('.')) || '127.0.0.1';
 // Pi-hole's secure name (webserver.domain, e.g. the Tailscale name) keeps its real certificate, so fingerprint login works
 let SECURE_NAME = '';
@@ -143,7 +155,8 @@ function getCtx(servername) {
 // the admin address itself (browsers send no SNI for an IP): one certificate for every local name
 const adminCert = { names: '', ctx: null, pem: '' };
 async function makeAdminCert() {
-  const names = [...[...ownIps].filter((a) => a.includes('.')).sort().map((a) => `IP:${a}`), 'DNS:pi.hole', 'DNS:localhost'].join(',');
+  const ips = new Set(['127.0.0.1', ...homeIps.filter((a) => a.includes('.'))]); // not VPN or Docker addresses: every visitor can read these
+  const names = [...[...ips].sort().map((a) => `IP:${a}`), 'DNS:pi.hole', 'DNS:localhost'].join(',');
   if (names === adminCert.names) return false;
   const host = `admin-${crypto.createHash('sha256').update(names).digest('hex').slice(0, 12)}`;
   const ctx = await mint(host, names);
@@ -713,7 +726,7 @@ function renderCaPage(he, lan) {
 }
 
 // ---- tell the Pi-hole Plus backend what is known about a device's certificate (shown under "Certificates") ----
-const deviceOs = (ua) => (String(ua || '').match(/iPhone|iPad|Android|Windows|Macintosh|Linux/) || [''])[0].replace('Macintosh', 'Mac');
+const deviceOs = (ua) => (String(ua || '').match(/iPhone|iPad|Android|Windows|Macintosh/) || String(ua || '').match(/Linux/) || [''])[0].replace('Macintosh', 'Mac');
 function certSeen(ip, what) {
   const body = JSON.stringify({ ip, ...what });
   const r = http.request({ hostname: '127.0.0.1', port: 8095, path: '/cert_seen', method: 'POST', timeout: 5000, headers: {
@@ -1008,7 +1021,7 @@ const tlsTrouble = (e, sock) => {
   if (Date.now() - (told.get(k) || 0) < 600e3) return;
   if (told.size > 500) told.clear(); told.set(k, Date.now()); console.error('HTTPS refused by', k);
 };
-const tlsSeen = (sock) => { sock.ppIp = sock.remoteAddress; };
+const tlsSeen = (sock) => { if (fromHome(sock)) sock.ppIp = sock.remoteAddress; };
 const tlsOptions = {
   SNICallback: (servername, cb) => {
     const h = cleanHost(servername);
@@ -1021,7 +1034,7 @@ const tlsOptions = {
 };
 const httpsServer = () => https.createServer({ ...tlsOptions, cert: adminCert.pem }, handleRequest).on('connection', tlsSeen).on('tlsClientError', tlsTrouble);
 
-const web = http.createServer(handleRequest);
+const web = http.createServer(handleRequest).on('connection', fromHome);
 web.on('error', (e) => {
   if (e.code === 'EAFNOSUPPORT') { web.listen(HTTP_PORT, '0.0.0.0'); return; } // IPv6 switched off in the kernel
   console.error(`port ${HTTP_PORT}:`, e.code || e.message); process.exit(1);

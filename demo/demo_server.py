@@ -199,7 +199,7 @@ def plus_api(ep, body):
             macs[:] = [m for m in macs if m != body["mac"]] + ([body["mac"]] if body["on"] else [])
             return {"web": {"available": True, "macs": macs}}
         return {"on": not off, "active": not off, "job": {"kind": "", "running": False, "error": "", "msg": ""}, "url": "http://192.168.1.10/ca",
-                "roots": [{"name": "Pi-hole Plus Home", "fingerprint": "4B:1E:90:C7:22:5D:A8:3F", "until": now + 7290 * 86400, "for": ""}],
+                "roots": [{"name": "Pi-hole Plus Home 7C2A", "fingerprint": "4B:1E:90:C7:22:5D:A8:3F", "until": now + 7290 * 86400, "for": ""}],
                 "lang": "auto", "warn": "", "youtube": macs, "devices": {
                     "02:00:00:00:00:03": {"os": "Windows", "ok": True, "blocked": True, "checked": now - 1800},
                     "02:00:00:00:00:02": {"os": "iPhone", "downloaded": now - 600, "ok": False, "blocked": False, "checked": now - 500}}}
