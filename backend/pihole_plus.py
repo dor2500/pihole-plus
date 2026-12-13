@@ -273,13 +273,26 @@ def _gh_get(url, headers=None, timeout=15):
         return r.read()
 
 
+def _latest_release():
+    """The newest release. GitHub's API allows 60 requests an hour per internet address, which may be shared with other
+    homes; when it refuses, the releases page still tells the version (without the notes)."""
+    try:
+        return json.loads(_gh_get(f"https://api.github.com/repos/{REPO}/releases/latest", {"Accept": "application/vnd.github+json"}))
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 429):
+            raise
+    req = urllib.request.Request(f"https://github.com/{REPO}/releases/latest", method="HEAD", headers={"User-Agent": "pihole-plus/" + VERSION})
+    with urllib.request.urlopen(req, timeout=15) as r:  # redirects to /releases/tag/<version>
+        url = r.geturl()
+    return {"tag_name": url.rsplit("/", 1)[-1], "html_url": url, "body": ""}
+
+
 def plus_update_check(force=False):
     """Latest published GitHub release of Pi-hole Plus and its notes. Checked every 6 hours."""
-    if not force and _plus_upd["checked"] and time.time() - _plus_upd["checked"] < 6 * 3600:
+    if not force and _plus_upd["checked"] and time.time() - _plus_upd["checked"] < (1800 if _plus_upd["error"] else 6 * 3600):
         return plus_update_state()
     try:
-        rel = json.loads(_gh_get(f"https://api.github.com/repos/{REPO}/releases/latest",
-                                 {"Accept": "application/vnd.github+json"}))
+        rel = _latest_release()
         tag = str(rel.get("tag_name") or "")
         if not re.fullmatch(r"v?\d+\.\d+(\.\d+)?", tag):
             raise ValueError("unexpected release tag " + tag[:40])
