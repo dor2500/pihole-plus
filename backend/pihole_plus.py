@@ -3808,8 +3808,8 @@ FILTERS = {
     "extra": {"he": "פרסומות ומעקב שהרשימות הרגילות מפספסות", "en": "Ads and trackers that ordinary lists miss", "list": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
               "he_sub": "רשתות פרסום באפליקציות, חלונות קופצים, אתרי התחזות ודיווחי שימוש של מכשירים",
               "en_sub": "Ad networks in apps, pop-ups, fake sites and usage reports sent by devices",
-              "probe": ["smartadserver.com", "ep1.adtrafficquality.google", "vungle.com", "creativecdn.com", "scalibur.io", "rayjump.com", "permutive.com", "mc.yandex.ru"],
-              "rules": []},
+              "probe": ["ssb-global.smartadserver.com", "ep1.adtrafficquality.google", "rtb.ads.vungle.com", "tags.creativecdn.com", "srv.scalibur.io", "noti-asia.adsmoloco.com", "bidding.fyber.com", "ads.kway.co.il"],
+              "own": True, "rules": []},
     "tv": {"he": "פרסומות של יצרניות הטלוויזיות", "en": "Ads by TV makers", "list": "",
            "probe": ["us.ad.lgsmartad.com", "us.info.lgsmartad.com", "lgads.tv", "config.samsungads.com", "ads.samsung.com", "samsungacr.com"],
            "rules": [r"(^|\.)lgsmartad\.com$", r"(^|\.)rdx2\.(nextlgsdp|lgtvsdp)\.com$",
@@ -3827,7 +3827,7 @@ FILTERS = {
                "he_note": "טלפון שהוגדר בו DNS פרטי של ספק אחר יישאר בלי אינטרנט עד שההגדרה תבוטל.",
                "en_note": "A phone set to another company's private DNS has no internet until that setting is turned off.",
                "probe": ["dns.google", "cloudflare-dns.com", "chrome.cloudflare-dns.com", "dns.quad9.net", "doh.opendns.com", "dns.nextdns.io", "dns.adguard-dns.com"],
-               "rules": []},
+               "own": True, "rules": []},
 }
 FILTER_COMMENT = "Pi-hole Plus: "
 _filters_lock = threading.Lock()
@@ -3931,7 +3931,7 @@ def filters_set(body):
                 done["rules"].append(dom)
             # lists this Pi-hole already has for the subject, or the well-known one
             # (one that covers at least half of the addresses: an ad list that happens to name one such site is not it)
-            hits = [a for p in f["probe"] for a in {g["address"] for g in _probe(p)[2]}] if f["list"] else []
+            hits = [a for p in f["probe"] for a in {g["address"] for g in _probe(p)[2]}] if f["list"] and not f.get("own") else []
             have = {a for a in hits if a in lists and hits.count(a) * 2 >= len(f["probe"])}
             if f["list"] and not have and f["list"] not in lists:
                 ftl.call("POST", "/lists?type=block", {"address": f["list"], "type": "block", "comment": FILTER_COMMENT + f["en"], "groups": [gid], "enabled": True})
@@ -4003,7 +4003,7 @@ def _under(host, domains):
 
 def _site_candidate(host):
     """What to open for a blocked address a site uses: the whole network if all of it is blocked, else only the address.
-    "" = not blocked or not ours to open (dangerous, adult or gambling, or blocked by a rule someone wrote)."""
+    "" = not blocked, or never to be opened (dangerous, adult or gambling)."""
     host = host.lower().rstrip(".")
     if not DOMAIN_RE.match(host) or "." not in host:
         return ""
@@ -4012,8 +4012,9 @@ def _site_candidate(host):
         res = ftl.call("GET", f"/search/{q(d)}?partial=false&N=100&debug=false").get("search", {})
         lists = [g for g in res.get("gravity", []) if g.get("enabled") and g.get("type") != "allow"]
         rules = [r for r in res.get("domains", []) if r.get("enabled") and r.get("type") == "deny" and not (r.get("comment") or "").startswith("pihole-plus")]
-        danger = any(categorize(f"{g.get('address') or ''} {g.get('comment') or ''}")["key"] in NEVER_OPEN for g in lists)
-        return bool(lists or rules), danger or any(not (r.get("comment") or "").startswith(FILTER_COMMENT) for r in rules)
+        why = [f"{g.get('address') or ''} {g.get('comment') or ''}" for g in lists] + [r.get("comment") or "" for r in rules]
+        return bool(lists or rules), any(categorize(w)["key"] in NEVER_OPEN for w in why) \
+            or any(re.search(rx, d) for c in ("adult", "gambling") for rx in FILTERS[c]["rules"])
     hit, no = blocked(host)
     if not hit or no:
         return ""
