@@ -4293,9 +4293,8 @@ def site_add(body):
         save_state(st)
     _sites_apply()
     hosts = _site_scan(site)
-    if any(_under(h, GOOGLE_ADS) for h in hosts):
-        hosts |= set(GOOGLE_ADS)
-    _site_learn(site, hosts)
+    # (a site that refuses the server: start with Google's, most sites have them; the rest is learned on the first visit)
+    _site_learn(site, hosts | set(GOOGLE_ADS) if not hosts or any(_under(h, GOOGLE_ADS) for h in hosts) else hosts)
     af_log(f"הפרסומות באתר {site} לא נחסמות", f"Ads on {site} are no longer blocked", kind="action")
     return dict(sites_status(), added=site, reached=bool(hosts))
 
