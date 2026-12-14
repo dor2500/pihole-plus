@@ -28,12 +28,12 @@
     return j;
   }
   const offline = (msg) => Object.assign(new Error(msg), { offline: true });
-  async function apiOnce(ep, data) {
+  async function apiOnce(ep, data, post) { // post: sent as a body (only the block page component accepts that)
     let url = WEBHOME + "plus/api?ep=" + ep + "&lang=" + (HE ? "he" : "en");
-    if (data !== undefined) url += "&m=p&d=" + encodeURIComponent(JSON.stringify(data));
+    if (data !== undefined && !post) url += "&m=p&d=" + encodeURIComponent(JSON.stringify(data));
     url += "&a=1&_=" + Date.now();
     let r;
-    try { r = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() || "none" } }); }
+    try { r = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() || "none" }, ...(post ? { method: "POST", body: JSON.stringify(data) } : {}) }); }
     catch (e) { throw offline(T("אין חיבור לשרת", "No connection to the server")); }
     if (r.redirected && /login/.test(r.url)) throw new Error(T("צריך להתחבר מחדש", "Please log in again"));
     const txt = await r.text();
@@ -1804,6 +1804,7 @@
         <section><h5>${T("פרטי התעודה", "Certificate details")}</h5>${s.roots.map((r) => `<div class="pp-maint-row"><div><b dir="auto">${esc(r.name)}</b><span class="pp-muted pp-small">${r.for ? esc(r.for) + " · " : ""}${T("בתוקף עד", "Valid until")} ${day(r.until)}<br><span dir="ltr">${esc(r.fingerprint)}</span></span></div></div>`).join("")}
         ${s.roots.some((r) => r.until * 1000 < Date.now() + 15 * 365 * 86400e3) ? `<div class="pp-row"><button class="pp-btn pp-btn-ghost pp-btn-sm" data-renew>${T("הארך תוקף ל-20 שנה", "Extend to 20 years")}</button></div><p class="pp-muted pp-small">${T("מכשירים שכבר התקינו ימשיכו לעבוד עד התאריך הקודם. כדי לקבל בהם את התוקף החדש צריך להתקין שוב.", "Devices that already installed it keep working until the previous date. To get the new date on them, install it again.")}</p>` : ""}
         <p class="pp-muted pp-small">${T("התעודה והמפתח נוצרו בשרת הזה, רק לבית הזה. המפתח נשאר בשרת. מי ששולט בשרת יכול להתחזות לאתרים במכשירים שהתקינו את התעודה, לכן שמור על השרת ועל הגיבויים שלו.", "The certificate and its key were made on this server, only for this home. The key stays on the server. Whoever controls the server can impersonate sites on devices that installed the certificate, so keep the server and its backups safe.")}</p></section>
+        <section data-page></section>
         <section><h5>${T("הגדרות", "Settings")}</h5>
         <div class="pp-maint-row"><div><b>${T("שפת מסך החסימה", "Block page language")}</b></div><select class="pp-input" data-lang style="width:auto" aria-label="${T("שפת מסך החסימה", "Block page language")}"><option value="auto">${T("לפי הדפדפן", "Follow the browser")}</option><option value="he">עברית</option><option value="en">English</option></select></div>
         <div class="pp-maint-row"><div><b>${T("כיבוי", "Turn off")}</b><span class="pp-muted pp-small">${T("אתרים יישארו חסומים, בלי מסך חסימה ובלי יוטיוב נקי בדפדפן.", "Sites stay blocked, without the block page and without ad-free YouTube in the browser.")}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm" data-off>${T("כבה", "Turn off")}</button></div></section>`;
@@ -1817,7 +1818,44 @@
       c.querySelector("[data-off]").addEventListener("click", async () => {
         if (await confirmBox(T("לכבות את מסך החסימה?", "Turn off the block page?"), T("ה-DNS והממשק יופעלו מחדש. יוטיוב בלי פרסומות בדפדפן יכבה בכל המכשירים. הסרת התעודה עצמה נעשית בכל מכשיר.", "DNS and the interface restart. Ad-free YouTube in the browser turns off on all devices. The certificate itself is removed on each device."), T("כבה", "Turn off"), true)) call("certs_stop", {});
       });
+      drawPage(c.querySelector("[data-page]"), s.page);
       drawDevices(c.querySelector("[data-devs]"));
+    }
+    // the text of a page file: UTF-8, or the old Hebrew encoding when it isn't
+    async function pageText(file) {
+      const buf = await file.arrayBuffer(), b = new Uint8Array(buf);
+      if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder("utf-16le").decode(buf);
+      try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (e) { return new TextDecoder("windows-1255").decode(buf); }
+    }
+    function drawPage(box, p) {
+      const d = p.draft, shown = d || p.live;
+      const info = (x) => `<bdi>${esc(x.name)}</bdi> · ${fmtBytes(x.size)}`;
+      box.innerHTML = `<h5>${T("עיצוב דף החסימה", "Block page design")}</h5>
+        <div class="pp-maint-row"><div><b>${p.live ? T("דף שהעלית", "Your own page") : T("הדף הרגיל", "The built-in page")}</b><span class="pp-muted pp-small">${p.live ? info(p.live) : T("אפשר להחליף אותו בקובץ HTML משלך", "You can replace it with an HTML file of your own")}</span></div>
+          <span class="pp-row" style="margin:0"><label class="pp-btn ${d ? "pp-btn-ghost" : "pp-btn-primary"} pp-btn-sm pp-file"><input type="file" accept=".html,.htm,text/html" data-file>${T("העלה HTML", "Upload HTML")}</label>${p.live ? `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-default>${T("חזור לרגיל", "Use built-in")}</button>` : ""}</span></div>
+        ${d ? `<p class="pp-small"><b>${T("תצוגה מקדימה, עוד לא פעיל:", "Preview, not in use yet:")}</b> ${info(d)}</p>` : ""}
+        ${shown && shown.missing.length ? `<p class="pp-small pp-warn-txt"><i class="fa-solid fa-triangle-exclamation"></i> ${T("הדף מפנה לקבצים שלא הועלו, והם לא יופיעו:", "The page refers to files that were not uploaded and will not show:")} <bdi>${esc(shown.missing.join(", "))}</bdi>. ${T("שלב אותם בתוך ה-HTML, או השתמש בכתובת מלאה.", "Put them inside the HTML, or use a full address.")}</p>` : ""}
+        <iframe class="pp-page-view" title="${T("תצוגה מקדימה של דף החסימה", "Preview of the block page")}" sandbox="allow-scripts" loading="lazy" src="/__pp/preview?${d ? "draft=1&" : ""}lang=${HE ? "he" : "en"}&t=${shown ? shown.at : 0}${p.ask ? "a" : ""}"></iframe>
+        <div class="pp-row">${d ? `<button class="pp-btn pp-btn-primary" data-use>${T("הפעל את הדף הזה", "Use this page")}</button><button class="pp-btn pp-btn-ghost" data-drop>${T("בטל", "Cancel")}</button>` : ""}<a class="pp-btn pp-btn-ghost pp-btn-sm" href="/__pp/preview?${d ? "draft=1&" : ""}lang=${HE ? "he" : "en"}" target="_blank" rel="noopener">${T("פתח בגודל מלא", "Open full size")}</a></div>
+        ${shown && !shown.has_ask ? `<div class="pp-maint-row"><div><b>${T("הוסף כפתור לבקשת גישה", "Add a button to ask for access")}</b><span class="pp-muted pp-small">${T("בדף שלך אין כפתור כזה", "Your page has no such button")}</span></div><label class="pp-switch"><input type="checkbox" data-ask ${p.ask ? "checked" : ""} aria-label="${T("הוסף כפתור לבקשת גישה", "Add a button to ask for access")}"><span></span></label></div>` : ""}
+        <details class="pp-page-help"><summary class="pp-small">${T("איך בונים דף כזה", "How to make such a page")}</summary>
+          <p class="pp-small">${T("קובץ HTML אחד, עד 3MB, כולל העיצוב והתמונות. אלה מתמלאים לבד:", "One HTML file, up to 3 MB, with its styles and pictures inside. These are filled in for you:")}</p>
+          <ul class="pp-small"><li><code dir="ltr">{{domain}}</code> ${T("שם האתר שנחסם", "the blocked site")}</li><li><code dir="ltr">data-pp="reason"</code> ${T("סיבת החסימה", "why it is blocked")}</li><li><code dir="ltr">data-pp="request"</code> ${T("כפתור שמבקש ממך לפתוח את האתר", "a button that asks you to open the site")}</li><li><code dir="ltr">data-pp="back"</code> ${T("כפתור חזרה", "a back button")}</li></ul>
+          <p class="pp-small"><a href="${WEBHOME}plus/block-template.html" download="block-page.html">${T("הורד דף לדוגמה", "Download an example page")}</a></p>
+          <p class="pp-muted pp-small">${T("העלה רק דף שאתה סומך עליו: קוד שיש בו רץ בכל מכשיר שמגיע לאתר חסום.", "Upload only a page you trust: any code in it runs on every device that reaches a blocked site.")}</p></details>`;
+      const set = async (data, msg) => { try { const r = await api("blockpage_set", data); if (last) last.page = r.page; drawPage(box, r.page); if (msg) toast(msg, "ok"); } catch (e) { toast(e.message, "err"); } };
+      box.querySelector("[data-file]").addEventListener("change", async (e) => {
+        const f = e.target.files[0]; e.target.value = "";
+        if (!f) return;
+        if (f.size > 3 * 1048576) return toast(T("הקובץ גדול מ-3MB. הקטן את התמונות שבתוכו.", "The file is larger than 3 MB. Make the pictures in it smaller."), "err");
+        try { const r = await apiOnce("blockpage_upload", { name: f.name, html: await pageText(f) }, true); if (last) last.page = r.page; drawPage(box, r.page); box.scrollIntoView({ block: "start", behavior: "smooth" }); }
+        catch (er) { toast(er.message, "err"); }
+      });
+      const on = (q, fn) => { const b = box.querySelector(q); if (b) b.addEventListener(q === "[data-ask]" ? "change" : "click", fn); };
+      on("[data-use]", () => set({ do: "use" }, T("הדף פעיל", "The page is in use")));
+      on("[data-drop]", () => set({ do: "drop" }));
+      on("[data-ask]", (e) => set({ do: "ask", on: e.target.checked }));
+      on("[data-default]", async () => { if (await confirmBox(T("לחזור לדף הרגיל?", "Go back to the built-in page?"), T("הדף שהעלית יימחק מהשרת.", "The page you uploaded is deleted from the server."), T("חזור לרגיל", "Use built-in"), true)) set({ do: "default" }); });
     }
     function certState(d) {
       if (!d) return ["", "fa-circle-question", T("עוד לא נבדק", "Not checked yet")];

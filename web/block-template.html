@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- Example block page for Pi-hole Plus. Change anything you like and upload it under "Certificates & block page".
+     {{domain}} {{lang}} {{dir}} are filled in by the server; data-pp="reason|request|back|note" are connected by it. -->
+<html lang="{{lang}}" dir="{{dir}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{domain}}</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f3d3e; color: #f7f3e8; font-family: system-ui, sans-serif; text-align: center; }
+  main { max-width: 520px; padding: 32px 24px; }
+  h1 { font-size: 2rem; margin: 0 0 12px; }
+  .site { direction: ltr; display: inline-block; background: #f7f3e8; color: #0f3d3e; border-radius: 8px; padding: 8px 16px; font-weight: 700; overflow-wrap: anywhere; }
+  .why { opacity: .85; line-height: 1.6; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 20px; margin: 4px; cursor: pointer; }
+  .main { background: #ffb84d; color: #27201a; }
+  .other { background: transparent; color: inherit; border: 1px solid currentColor; }
+</style>
+</head>
+<body>
+<main>
+  <h1>האתר הזה חסום</h1>
+  <p class="site">{{domain}}</p>
+  <p class="why" data-pp="reason"></p>
+  <button class="main" data-pp="request">בקש לפתוח את האתר</button>
+  <button class="other" data-pp="back">חזרה</button>
+</main>
+</body>
+</html>

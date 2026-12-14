@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -3560,6 +3560,7 @@ def certs_status():
             out["warn"] = L("מצב החסימה ב-Pi-hole שונה, לכן מסך החסימה לא מופיע. הפעלה מחדש תתקן את זה.",
                             "Pi-hole's blocking mode was changed, so the block page doesn't show. Restarting it here fixes that.")
     out["devices"] = read_json(CERTS_FILE, {})
+    out["page"] = blockpage_info()
     return out
 
 
@@ -3795,6 +3796,79 @@ def certs_lang(body):
     c["lang"] = body["lang"]
     write_json(BP_CONF, c, 0o600)
     osys.service("restart", BP_UNIT)
+    return certs_status()
+
+
+# --------------------------------------------------------------------------- a block page of one's own
+# The HTML is kept as it was uploaded; server.mjs fills in the site's name when it serves it. An upload is first a draft,
+# so it can be looked at before anyone sees it.
+PAGE_FILE = f"{CONF_DIR}/blockpage.html"
+PAGE_META = f"{CONF_DIR}/blockpage-page.json"  # {"live": {...}, "draft": {...}, "ask": true}
+PAGE_MAX = 3 * 1024 * 1024
+
+
+def _page_file(which):
+    return PAGE_FILE if which == "live" else PAGE_FILE.replace(".html", "-draft.html")
+
+
+def blockpage_info():
+    m = read_json(PAGE_META, {})
+    return dict({w: m.get(w) if os.path.exists(_page_file(w)) else None for w in ("live", "draft")}, ask=m.get("ask", True))
+
+
+def _page_missing(text):
+    """Files the page expects next to it. Only the HTML is kept, so they would not load."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    refs = re.findall(r"""<(?:img|script|source|video|audio|iframe|embed)\b[^>]*?\ssrc\s*=\s*["']?([^"'\s>]+)""", text, re.I)
+    refs += re.findall(r"""<link\b[^>]*?\shref\s*=\s*["']?([^"'\s>]+)""", text, re.I)
+    refs += re.findall(r"""url\(\s*["']?([^"')\s]+)""", text, re.I)
+    out = []
+    for r in refs:
+        if not re.match(r"(?:[a-z][a-z0-9+.-]*:|//|#|\{\{|/__pp/|\$|&)", r, re.I) and r not in out:
+            out.append(r[:80])
+    return out[:8]
+
+
+def blockpage_upload(body):
+    if not certs_on():
+        raise ApiError(L("קודם הפעל את מסך החסימה", "Turn on the block page first"))
+    text = body.get("html")
+    if not isinstance(text, str) or "\0" in text or not re.search(r"<(!doctype|html|head|body|div|main|section|style|h1|p)\b", text, re.I):
+        raise ApiError(L("זה לא קובץ HTML", "This is not an HTML file"))
+    size = len(text.encode("utf-8", "replace"))
+    if size > PAGE_MAX:
+        raise ApiError(L("הקובץ גדול מ-3MB. הקטן את התמונות שבתוכו.", "The file is larger than 3 MB. Make the pictures in it smaller."))
+    name = re.sub(r"[\x00-\x1f<>/\\\\]", "", str(body.get("name") or "")).strip()[:80] or "page.html"
+    with open(_page_file("draft") + ".tmp", "w", encoding="utf-8", errors="replace", newline="") as f:
+        f.write(text)
+    os.replace(_page_file("draft") + ".tmp", _page_file("draft"))
+    m = read_json(PAGE_META, {})
+    m["draft"] = {"name": name, "size": size, "at": int(time.time()), "missing": _page_missing(text),
+                  "has_domain": bool(re.search(r"\{\{\s*domain\s*\}\}|data-pp\s*=\s*[\"']?domain", text)),
+                  "has_ask": bool(re.search(r"data-pp\s*=\s*[\"']?request|/__pp/request", text))}
+    write_json(PAGE_META, m, 0o600)
+    return certs_status()
+
+
+def blockpage_set(body):
+    """do: use (the draft becomes the block page), drop (forget the draft), default (back to the built-in page), ask (on/off)"""
+    do, m = body.get("do"), read_json(PAGE_META, {})
+    if do == "use":
+        if not m.get("draft") or not os.path.exists(_page_file("draft")):
+            raise ApiError(L("לא הועלה דף", "No page was uploaded"))
+        os.replace(_page_file("draft"), _page_file("live"))
+        m["live"] = m.pop("draft")
+        af_log(f"דף חסימה חדש: {m['live']['name']}", f"New block page: {m['live']['name']}", kind="action")
+    elif do in ("drop", "default"):
+        which = "draft" if do == "drop" else "live"
+        m.pop(which, None)
+        if os.path.exists(_page_file(which)):
+            os.remove(_page_file(which))
+    elif do == "ask":
+        m["ask"] = bool(body.get("on"))
+    else:
+        raise ApiError(L("לא זמין", "Not available"))
+    write_json(PAGE_META, m, 0o600)
     return certs_status()
 
 
@@ -4382,6 +4456,8 @@ MUTATING = {
     "certs_start": lambda b: certs_job("start"),
     "certs_stop": lambda b: certs_job("stop"),
     "certs_lang": certs_lang,
+    "blockpage_upload": blockpage_upload,
+    "blockpage_set": blockpage_set,
     "certs_renew": certs_renew,
     "cert_seen": cert_seen,
     "https_setup": https_setup,

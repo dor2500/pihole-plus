@@ -637,6 +637,65 @@ function renderBlockPage(host, secure, he) {
 </html>`;
 }
 
+// ---- a block page of one's own, uploaded in Pi-hole Plus ----
+// {{domain}}, {{lang}} and {{dir}} are filled in; elements marked data-pp="domain|reason|request|back" are connected.
+const PAGE = '/etc/pihole-plus/blockpage.html', PAGE_DRAFT = '/etc/pihole-plus/blockpage-draft.html', PAGE_META = '/etc/pihole-plus/blockpage-page.json';
+const pageCache = new Map(); // file -> { stamp, text }
+function readFresh(file) {
+  let stamp;
+  try { const s = fs.statSync(file); stamp = `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { pageCache.delete(file); return ''; }
+  const hit = pageCache.get(file);
+  if (hit && hit.stamp === stamp) return hit.text;
+  const text = readIf(file);
+  pageCache.set(file, { stamp, text });
+  return text;
+}
+function pageScript(opts) { // runs inside the uploaded page; touches only what is marked, and its own button
+  const $ = (n) => [...document.querySelectorAll(`[data-pp="${n}"]`)];
+  const t = opts.he
+    ? { ask: 'בקש לפתוח את האתר', sent: 'הבקשה נשלחה ✓', fail: 'השליחה נכשלה, נסה שוב', demo: 'בתצוגה המקדימה לא נשלחת בקשה', reason: 'פרסומות ומעקב (דוגמה)' }
+    : { ask: 'Ask for access', sent: 'Request sent ✓', fail: 'Could not send, try again', demo: 'The preview does not send requests', reason: 'Ads & tracking (example)' };
+  $('domain').forEach((e) => { e.textContent = opts.domain; });
+  $('back').forEach((e) => e.addEventListener('click', (ev) => { ev.preventDefault(); if (history.length > 1) history.back(); else location.href = 'about:blank'; }));
+  let asks = $('request');
+  if (!asks.length && opts.addAsk) {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;inset:auto 0 16px 0;z-index:2147483647;text-align:center;pointer-events:none';
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = t.ask;
+    b.style.cssText = 'all:initial;pointer-events:auto;cursor:pointer;font:600 15px system-ui,sans-serif;color:#fff;background:#111827;border:1px solid rgba(255,255,255,.35);border-radius:999px;padding:11px 20px;box-shadow:0 4px 18px rgba(0,0,0,.35)';
+    b.addEventListener('focus', () => { b.style.outline = '3px solid #67e8f9'; }); b.addEventListener('blur', () => { b.style.outline = ''; });
+    host.appendChild(b); document.body.appendChild(host); asks = [b];
+  }
+  asks.forEach((e) => e.addEventListener('click', async (ev) => {
+    ev.preventDefault();
+    if (opts.preview) { e.textContent = t.demo; return; }
+    e.disabled = true;
+    const note = document.querySelector('[data-pp="note"]');
+    try {
+      const j = await (await fetch('/__pp/request', { method: 'POST', body: JSON.stringify({ note: note ? note.value : '' }) })).json();
+      e.textContent = j.ok ? t.sent : (j.error || t.fail); if (!j.ok) e.disabled = false;
+    } catch { e.textContent = t.fail; e.disabled = false; }
+  }));
+  const why = $('reason');
+  if (!why.length) return;
+  const show = (s) => why.forEach((e) => { e.textContent = s; });
+  if (opts.preview) { show(t.reason); return; }
+  fetch(`/__pp/reason?lang=${opts.he ? 'he' : 'en'}`).then((r) => r.json()).then((j) => { if (j.items && j.items.length) show(j.items.map((i) => `${i.title}: ${i.text}`).join(' · ')); }).catch(() => {});
+}
+function ownPage(host, he, draft) { // '' = none, show the built-in page
+  const text = readFresh(draft ? PAGE_DRAFT : PAGE);
+  if (!text) return '';
+  let meta = {};
+  try { meta = JSON.parse(readFresh(PAGE_META) || '{}'); } catch { /* defaults */ }
+  const domain = hostOf(host).replace(/[^a-z0-9.-]/g, '');
+  const opts = { domain, he, preview: draft !== undefined, addAsk: meta.ask !== false && !text.includes('/__pp/request') };
+  const script = `<script>(${pageScript})(${JSON.stringify(opts)})</script>`;
+  const out = text.replace(/\{\{\s*(domain|lang|dir)\s*\}\}/g, (m, k) => ({ domain, lang: he ? 'he' : 'en', dir: he ? 'rtl' : 'ltr' }[k]));
+  const last = [...out.matchAll(/<\/body\s*>/gi)].pop(), end = last ? last.index : -1;
+  return end < 0 ? out + script : out.slice(0, end) + script + out.slice(end);
+}
+
 // ---- home certificate install page (so the block page shows on https sites instead of a warning) ----
 function renderCaPage(he, lan) {
   const t = (a, b) => (he ? a : b), go = he ? '←' : '→';
@@ -793,6 +852,8 @@ function proxyToPihole(req, res) {
 
   const proxyReq = http.request({ hostname: ADMIN_HOST, port: ADMIN_PORT, path: req.url, method: req.method, headers, agent }, (pr) => {
     const h = { ...pr.headers };
+    const csp = h['content-security-policy']; // lets the interface show the preview of a block page (Pi-hole's own pages still refuse frames)
+    if (typeof csp === 'string' && !/frame-src/.test(csp)) h['content-security-policy'] = `${csp}; frame-src 'self'`;
     if (versioned && pr.statusCode === 200) h['cache-control'] = 'public, max-age=2592000, immutable';
     const type = h['content-type'] || '';
     const len = Number(h['content-length'] || 0);
@@ -892,10 +953,15 @@ async function plusApi(req, res) {
   const ep = u.searchParams.get('ep') || '';
   if (!/^[a-z_]+$/.test(ep)) return sendJson(res, 200, { error: 'bad endpoint' });
   readPlusToken();
-  const body = Buffer.from(u.searchParams.get('d') || '{}');
+  let body = Buffer.from(u.searchParams.get('d') || '{}');
+  if (req.method === 'POST') { // an uploaded page is too long for an address
+    const parts = []; let size = 0;
+    for await (const c of req) { size += c.length; if (size > 8e6) { sendJson(res, 200, { error: 'too large' }); req.destroy(); return; } parts.push(c); }
+    body = Buffer.concat(parts);
+  }
   const br = http.request({ hostname: '127.0.0.1', port: 8095, path: '/' + ep, method: 'POST', timeout: 170000, headers: {
     'Content-Type': 'application/json', 'Content-Length': body.length, 'X-Plus-Token': plusToken,
-    'X-Lang': u.searchParams.get('lang') === 'en' ? 'en' : 'he', 'X-Orig-Method': u.searchParams.get('m') === 'p' ? 'POST' : 'GET' } }, (pr) => {
+    'X-Lang': u.searchParams.get('lang') === 'en' ? 'en' : 'he', 'X-Orig-Method': req.method === 'POST' || u.searchParams.get('m') === 'p' ? 'POST' : 'GET' } }, (pr) => {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     pipeline(pr, res, () => {});
   });
@@ -936,15 +1002,20 @@ function serveRequest(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     res.end(renderCaPage(pageHe(req), lan)); return;
   }
+  if (urlPath === '/__pp/bg.png' && ASSET_BG) { res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }); res.end(ASSET_BG); return; }
+  if (urlPath === '/__pp/pi.png' && ASSET_PI) { res.writeHead(200, { 'Content-Type': PI_TYPE, 'Cache-Control': 'public, max-age=86400' }); res.end(ASSET_PI); return; }
   if (isAdmin(rawHost)) {
     if (urlPath === '/' && req.method === 'GET') { res.writeHead(302, { Location: '/admin/' }); res.end(); return; } // just the address opens the interface
     if (urlPath === '/ha/pihole' && req.method === 'GET') { haSummary(req, res); return; }
-    if (urlPath === '/admin/plus/api' && req.method === 'GET') { plusApi(req, res).catch(() => { if (!res.headersSent) sendJson(res, 200, { error: 'service unavailable' }); }); return; }
+    if (urlPath === '/__pp/preview' && req.method === 'GET') { // the sandbox keeps an uploaded page away from the interface and its login
+      const q = new URL(req.url, 'http://x').searchParams, he = pageHe(req);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': 'sandbox allow-scripts' });
+      res.end(ownPage('example.com', he, q.get('draft') === '1') || renderBlockPage('example.com', true, he)); return;
+    }
+    if (urlPath === '/admin/plus/api' && (req.method === 'GET' || req.method === 'POST')) { plusApi(req, res).catch(() => { if (!res.headersSent) sendJson(res, 200, { error: 'service unavailable' }); }); return; }
     proxyToPihole(req, res);
     return;
   }
-  if (urlPath === '/__pp/bg.png' && ASSET_BG) { res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }); res.end(ASSET_BG); return; }
-  if (urlPath === '/__pp/pi.png' && ASSET_PI) { res.writeHead(200, { 'Content-Type': PI_TYPE, 'Cache-Control': 'public, max-age=86400' }); res.end(ASSET_PI); return; }
   if (urlPath === '/__pp/reason' && req.method === 'GET') { blockReason(req, res, rawHost); return; }
   if (urlPath === '/__pp/request' && req.method === 'POST') { blockRequest(req, res, rawHost); return; }
   // blocked ads, scripts and images get an empty answer; only a page someone opened gets the block screen
@@ -954,7 +1025,7 @@ function serveRequest(req, res) {
     res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return;
   }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(renderBlockPage(req.headers.host, !!req.socket.encrypted, pageHe(req)));
+  res.end(ownPage(req.headers.host, pageHe(req)) || renderBlockPage(req.headers.host, !!req.socket.encrypted, pageHe(req)));
 }
 
 // ---- YouTube in the browser without ads (Pi-hole Plus > "Certificates") ---------------------
