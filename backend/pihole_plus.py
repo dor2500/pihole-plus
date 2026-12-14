@@ -4167,9 +4167,64 @@ def _site_close_all(gid, keep=()):
                 ftl.call("PUT", "/clients/" + q(c["client"]), {"groups": [g for g in c["groups"] if g != gid] or [0], "comment": c.get("comment") or ""})
 
 
+_visits = {}  # device -> (site, when it last asked for it)
+_same = {}    # a device asks from several addresses (IPv4 and IPv6): address -> the one it is known by here
+_visit_lock = threading.Lock()
+
+
+def _site_visit(ip, host, site, mode, when):
+    """A device asked for an address of an excepted site."""
+    with _visit_lock:
+        me = _same.get(ip, ip)
+        if when > _visits.get(me, ("", 0))[1]:
+            _visits[me] = (site, when)
+        if mode != "visit":
+            return
+        o = _site_open.get(ip)
+        if not o:
+            for a in _site_open_for(ip, 90, site):  # open first, then find out for how long
+                _same[a] = me
+            o, window = _site_open.get(ip), _site_window(host)
+            for a in [a for a in _site_open if o and _same.get(a, a) == me]:
+                _site_open[a]["window"] = window
+        for a in [a for a in _site_open if o and _same.get(a, a) == me]:
+            _site_open[a].update(until=when + _site_open[a]["window"], site=site)
+
+
+def sites_watch():
+    """Follows Pi-hole's own log, which has each request within a few milliseconds: a page asks for its ads half a second
+    after it opens, too soon for the loop below. Without the log (it can be switched off) the loop does it alone."""
+    f, ino, rest, checked, sites = None, None, "", 0, {}
+    while True:
+        try:
+            if time.time() - checked > 2:
+                checked = time.time()
+                sites = _sites()
+                path = "/var/log/pihole/pihole.log"
+                st = os.stat(path) if sites and os.path.exists(path) else None
+                if f and (not st or st.st_ino != ino or st.st_size < f.tell()):  # rotated or emptied
+                    f.close()
+                    f = None
+                if st and not f:
+                    f, ino, rest = open(path, errors="ignore"), st.st_ino, ""
+                    f.seek(0, 2)
+            text = f.read() if f else ""
+            if not text:
+                time.sleep(0.03 if f else 2)
+                continue
+            *lines, rest = (rest + text).split("\n")
+            for ln in lines:
+                m = re.search(r"query\[[^\]]+\] (\S+) from (\S+)", ln)
+                site = m and _under(m.group(1).lower(), sites)
+                if site and m.group(2) not in ("127.0.0.1", "::1") and m.group(2) not in own_ips():
+                    _site_visit(m.group(2), m.group(1), site, sites[site]["mode"], time.time())
+        except Exception as e:
+            log("site exceptions watch:", e)
+            time.sleep(5)
+
+
 def sites_loop():
-    cursor, swept, recent, visits = time.time(), 0, {}, {}
-    same = {}  # a device asks from several addresses (IPv4 and IPv6)
+    cursor, swept, recent = time.time(), 0, {}
     while True:
         pause = 0.25
         try:
@@ -4189,21 +4244,10 @@ def sites_loop():
                     continue
                 site = _under(d, sites)
                 if site:
-                    visits[same.get(ip, ip)] = (site, r["time"])
-                    if sites[site]["mode"] != "visit":
-                        continue
-                    o = _site_open.get(ip)
-                    if not o:
-                        for a in _site_open_for(ip, 90, site):  # open first, then find out for how long
-                            same[a] = same.get(ip, ip)
-                        o, window = _site_open.get(ip), _site_window(d)
-                        for a in [a for a in _site_open if o and same.get(a, a) == same.get(ip, ip)]:
-                            _site_open[a]["window"] = window
-                    for a in [a for a in _site_open if o and same.get(a, a) == same.get(ip, ip)]:
-                        _site_open[a].update(until=r["time"] + _site_open[a]["window"], site=site)
+                    _site_visit(ip, d, site, sites[site]["mode"], r["time"])
                 elif r.get("status") in BLOCKED_STATUSES:
-                    v = visits.get(same.get(ip, ip))
-                    key = (same.get(ip, ip), d)
+                    v = _visits.get(_same.get(ip, ip))
+                    key = (_same.get(ip, ip), d)
                     # what the device also asks for when it is not on the site (an app in the background) is not the site's
                     if v and r["time"] - v[1] <= SITE_LEARN and now - recent.get(key, 0) > 1800:
                         added = _site_learn(v[0], [d])
@@ -4214,14 +4258,15 @@ def sites_loop():
             left = [a for a, o in _site_open.items() if o["until"] <= now]
             if left or now - swept > 60:
                 swept = now
-                for a in left:
-                    _site_open.pop(a)
-                for k in [k for k, t in recent.items() if now - t > 1800]:
-                    recent.pop(k)
-                gid = _site_group(create=False)
-                if gid is not None:
-                    by_mac = {str(d.get("mac") or "").lower() for d in devices()["devices"] if any(a in _site_open for a in d["ips"])}
-                    _site_close_all(gid, keep={a.lower() for a in _site_open} | by_mac)
+                with _visit_lock:
+                    for a in [a for a, o in _site_open.items() if o["until"] <= now]:  # again: a visit may have come in between
+                        _site_open.pop(a)
+                    for k in [k for k, t in recent.items() if now - t > 1800]:
+                        recent.pop(k)
+                    gid = _site_group(create=False)
+                    if gid is not None:
+                        by_mac = {str(d.get("mac") or "").lower() for d in devices()["devices"] if any(a in _site_open for a in d["ips"])}
+                        _site_close_all(gid, keep={a.lower() for a in _site_open} | by_mac)
         except Exception as e:
             log("site exceptions loop:", e)
             pause = 10
@@ -4507,6 +4552,7 @@ def main():
     threading.Thread(target=notify_loop, daemon=True).start()
     threading.Thread(target=temp_allow_loop, daemon=True).start()
     threading.Thread(target=sites_loop, daemon=True).start()
+    threading.Thread(target=sites_watch, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")
