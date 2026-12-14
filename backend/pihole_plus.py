@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -4507,6 +4507,205 @@ def site_remove(body):
     return sites_status()
 
 
+# --------------------------------------------------------------------------- "why is this blocked", in plain words for the block page
+# What a category means for someone who reached a blocked page: (what the address is, why it is blocked)
+WHY = {
+    "phishing": (("לפי רשימות האבטחה, האתר מתחזה לאתר אחר כדי לגנוב סיסמאות או פרטי תשלום.", "According to security lists, this site pretends to be another one to steal passwords or payment details."),
+                 ("החסימה מונעת הזנת פרטים בטעות. גם מרשת אחרת לא כדאי להזין בו סיסמה או כרטיס אשראי.", "The block keeps anyone from entering details by mistake. Don't enter a password or card number there from another network either.")),
+    "scam": (("לפי רשימות האבטחה, האתר קשור להונאות, למשל חנויות מזויפות או הבטחות לכסף.", "According to security lists, this site is tied to scams, such as fake shops or promises of money."),
+             ("החסימה מגינה מפני תשלום או מסירת פרטים לנוכלים.", "The block protects against paying or giving details to scammers.")),
+    "ransomware": (("לפי רשימות האבטחה, הכתובת משמשת תוכנות כופר, שנועלות קבצים ודורשות תשלום.", "According to security lists, this address is used by ransomware, which locks files and demands payment."),
+                   ("החסימה מונעת מהתוכנה להגיע למחשב או לתקשר עם מי שמפעיל אותה.", "The block keeps it from reaching the computer or talking to whoever runs it.")),
+    "malware": (("לפי רשימות האבטחה, הכתובת קשורה לתוכנות זדוניות.", "According to security lists, this address is tied to malicious software."),
+                ("החסימה מונעת הורדה של קובץ מזיק, או תקשורת של תוכנה כזאת עם מי שמפעיל אותה.", "The block prevents downloading a harmful file, or such software talking to whoever runs it.")),
+    "crypto": (("לפי רשימות החסימה, האתר כורה מטבעות דיגיטליים דרך הדפדפן של מי שנכנס אליו.", "According to the blocklists, this site mines cryptocurrency through its visitors' browsers."),
+               ("כרייה כזאת מאטה את המכשיר ומרוקנת את הסוללה, בלי לבקש רשות.", "Such mining slows the device down and drains its battery without asking.")),
+    "porn": (("אתר עם תוכן למבוגרים.", "A site with adult content."),
+             ("ברשת הזאת אתרים למבוגרים חסומים.", "Adult sites are blocked on this network.")),
+    "gambling": (("אתר הימורים.", "A gambling site."), ("ברשת הזאת אתרי הימורים חסומים.", "Gambling sites are blocked on this network.")),
+    "drugs": (("לפי רשימות החסימה, אתר שקשור לסמים.", "According to the blocklists, a site related to drugs."), ("ברשת הזאת אתרים כאלה חסומים.", "Such sites are blocked on this network.")),
+    "piracy": (("לפי רשימות החסימה, אתר שמפיץ סרטים, תוכנות או מוזיקה בלי רישיון.", "According to the blocklists, a site that shares films, software or music without a licence."),
+               ("ברשת הזאת אתרים כאלה חסומים. לעיתים קרובות יש בהם גם פרסומות מטעות וקבצים מזיקים.", "Such sites are blocked on this network. They often carry misleading ads and harmful files too.")),
+    "smarttv": (("כתובת שטלוויזיות חכמות פונות אליה ברקע, כדי לטעון פרסומות או לדווח על השימוש.", "An address smart TVs contact in the background to load ads or report how they are used."),
+                ("החסימה מונעת מהטלוויזיה להציג פרסומות ולשלוח נתוני צפייה. הערוצים והאפליקציות אמורים לעבוד כרגיל.", "The block stops the TV from showing ads and sending viewing data. Channels and apps should work as usual.")),
+    "telemetry": (("כתובת שתוכנות ומכשירים שולחים אליה נתוני שימוש ברקע.", "An address that software and devices send usage data to in the background."),
+                  ("החסימה שומרת על הפרטיות. בדרך כלל התוכנות ממשיכות לעבוד כרגיל.", "The block protects privacy. The software usually keeps working as before.")),
+    "ads": (("לפי רשימות החסימה, זו כתובת של פרסומות או של מעקב אחרי גלישה.", "According to the blocklists, this address serves ads or tracks browsing."),
+            ("ברשת הזאת חסומות כתובות של פרסומות ומעקב. כך יש פחות פרסומות באתרים ובאפליקציות, ונאסף פחות מידע על הגלישה.", "This network blocks ad and tracking addresses. That means fewer ads on sites and in apps, and less information collected about browsing.")),
+    "doh": (("שירות DNS מוצפן: מכשיר שמשתמש בו עוקף את הסינון של הרשת.", "An encrypted DNS service: a device that uses it goes around this network's filter."),
+            ("החסימה שומרת שהסינון יחול על כל המכשירים ברשת.", "The block keeps the filter working for every device on the network.")),
+    "iplog": (("שירות שחושף את כתובת ה-IP של מי שלוחץ על קישור.", "A service that reveals the IP address of whoever clicks a link."),
+              ("החסימה מונעת חשיפה של הכתובת שלך בלחיצה על קישור תמים למראה.", "The block keeps your address from being revealed by clicking an innocent-looking link.")),
+    "general": (("הכתובת מופיעה ברשימת חסימה ציבורית.", "The address is on a public blocklist."),
+                ("מי שעורך את הרשימה סימן אותה ככתובת לא רצויה. הרשימה לא מציינת סיבה מדויקת.", "Whoever edits the list marked it as unwanted. The list does not give an exact reason.")),
+    "custom": (("", ""), ("מי שמנהל את הרשת בחר לחסום את הכתובת הזאת.", "Whoever manages this network chose to block this address.")),
+}
+# Well-known addresses: (endings, category, what it is). Only what is certain; the longest ending wins.
+KNOWN_SITES = [
+    (("taboola.com", "taboolasyndication.com"), "ads", "Taboola, חברת פרסום. היא מציגה את תיבות הכתבות הממומנות שמופיעות מתחת לכתבות באתרי חדשות.", "Taboola, an advertising company. It shows the boxes of sponsored stories under articles on news sites."),
+    (("outbrain.com", "outbrainimg.com"), "ads", "Outbrain, חברת פרסום. היא מציגה המלצות לתוכן ממומן מתחת לכתבות באתרי חדשות.", "Outbrain, an advertising company. It shows sponsored content recommendations under articles on news sites."),
+    (("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "2mdn.net", "googletagservices.com"), "ads", "מערכת הפרסום של Google. דרכה נטענות פרסומות בהרבה מאוד אתרים, ונמדד מי לחץ עליהן.", "Google's advertising system. It loads ads on a great many sites and measures who clicked them."),
+    (("google-analytics.com", "analytics.google.com", "googleanalytics.com"), "ads", "Google Analytics, שירות שמדווח לבעלי אתרים מי נכנס ומה עשו באתר.", "Google Analytics, a service that tells site owners who visited and what they did there."),
+    (("googletagmanager.com",), "ads", "Google Tag Manager, כלי שאתרים טוענים דרכו קוד של מדידה ופרסום.", "Google Tag Manager, a tool sites use to load measurement and advertising code."),
+    (("app-measurement.com",), "ads", "שירות המדידה של Google לאפליקציות. אפליקציות מדווחות דרכו איך משתמשים בהן.", "Google's measurement service for apps. Apps report through it how they are used."),
+    (("crashlytics.com",), "telemetry", "Crashlytics של Google. אפליקציות שולחות אליו דיווחים על קריסות.", "Google's Crashlytics. Apps send it crash reports."),
+    (("adnxs.com",), "ads", "Xandr של Microsoft, מערכת למכירת שטחי פרסום באתרים.", "Microsoft's Xandr, a system for selling ad space on sites."),
+    (("adsrvr.org",), "ads", "The Trade Desk, מערכת לקניית פרסומות ולהתאמתן לגולשים.", "The Trade Desk, a system for buying ads and matching them to people."),
+    (("criteo.com", "criteo.net"), "ads", "Criteo, חברת פרסום. היא מציגה שוב מוצרים שכבר ראית בחנויות באינטרנט.", "Criteo, an advertising company. It shows you again products you viewed in online shops."),
+    (("pubmatic.com", "rubiconproject.com", "openx.net", "casalemedia.com", "smartadserver.com", "teads.tv", "indexww.com", "3lift.com", "sharethrough.com", "bidswitch.net"), "ads", "מערכת למסחר בשטחי פרסום. אתרים מוכרים דרכה מקום לפרסומות בזמן שהדף נטען.", "An ad-space exchange. Sites sell room for ads through it while the page loads."),
+    (("amazon-adsystem.com",), "ads", "מערכת הפרסום של Amazon.", "Amazon's advertising system."),
+    (("scorecardresearch.com",), "ads", "Comscore, חברה שמודדת קהל וגלישה באתרים.", "Comscore, a company that measures audiences and browsing."),
+    (("hotjar.com", "hotjar.io"), "ads", "Hotjar, שירות שמקליט לבעלי אתרים איך גולשים זזים ולוחצים בדף.", "Hotjar, a service that records for site owners how visitors move and click on a page."),
+    (("mouseflow.com", "luckyorange.com", "fullstory.com", "clarity.ms"), "ads", "שירות שמקליט לבעלי אתרים איך גולשים זזים ולוחצים בדף.", "A service that records for site owners how visitors move and click on a page."),
+    (("mixpanel.com", "amplitude.com", "segment.io", "segment.com", "branch.io", "adjust.com", "appsflyer.com", "kochava.com"), "ads", "שירות שאפליקציות ואתרים מדווחים אליו על השימוש ועל הפרסומת שהביאה את המשתמש.", "A service apps and sites report to about their use and which ad brought the user."),
+    (("adcolony.com", "applovin.com", "unityads.unity3d.com", "vungle.com", "ironsrc.com", "supersonicads.com", "inmobi.com", "chartboost.com", "mopub.com"), "ads", "רשת פרסום לאפליקציות ולמשחקים. ממנה נטענות הפרסומות בתוך משחקים בטלפון.", "An ad network for apps and games. The ads inside phone games load from it."),
+    (("an.facebook.com", "pixel.facebook.com"), "ads", "מערכת הפרסום והמעקב של Facebook. האתר והאפליקציה של Facebook עצמם לא נחסמים בגלל זה.", "Facebook's advertising and tracking system. This does not block the Facebook site or app themselves."),
+    (("ads.tiktok.com", "ads-api.tiktok.com", "analytics.tiktok.com", "business-api.tiktok.com"), "ads", "מערכת הפרסום והמדידה של TikTok. האפליקציה עצמה לא נחסמת בגלל זה.", "TikTok's advertising and measurement system. This does not block the app itself."),
+    (("static.ads-twitter.com", "ads-api.twitter.com", "analytics.twitter.com"), "ads", "מערכת הפרסום והמדידה של X (טוויטר).", "The advertising and measurement system of X (Twitter)."),
+    (("ads.linkedin.com", "ads.pinterest.com", "analytics.pinterest.com", "trk.pinterest.com", "ads.youtube.com", "ads.yahoo.com", "analytics.yahoo.com"), "ads", "כתובת של פרסום ומדידה. האתר עצמו לא נחסם בגלל זה.", "An advertising and measurement address. This does not block the site itself."),
+    (("mc.yandex.ru", "metrika.yandex.ru", "appmetrica.yandex.ru", "adfox.yandex.ru"), "ads", "מערכת הפרסום והמדידה של Yandex.", "Yandex's advertising and measurement system."),
+    (("sentry-cdn.com", "getsentry.com", "bugsnag.com"), "telemetry", "שירות שאתרים ואפליקציות שולחים אליו דיווחי תקלות.", "A service sites and apps send error reports to."),
+    (("samsungads.com", "samsungacr.com"), "smarttv", "מערכת הפרסום של Samsung, שפועלת גם בטלוויזיות שלה.", "Samsung's advertising system, also used in its TVs."),
+    (("lgsmartad.com", "ad.lgsmartad.com"), "smarttv", "מערכת הפרסום של LG. ממנה נטענות הפרסומות במסך הבית של הטלוויזיה.", "LG's advertising system. The ads on the TV's home screen load from it."),
+    (("lgtvsdp.com",), "smarttv", "השירות שטלוויזיות LG מדווחות אליו ומקבלות ממנו תוכן.", "The service LG TVs report to and get content from."),
+    (("samba.tv",), "smarttv", "Samba TV, חברה שמזהה מה צופים בו בטלוויזיה ומוכרת את המידע למפרסמים.", "Samba TV, a company that identifies what is watched on TVs and sells the information to advertisers."),
+    (("metrics.icloud.com", "metrics.mzstatic.com", "iadsdk.apple.com", "api-adservices.apple.com"), "ads", "כתובת של פרסום ומדידה של Apple. המכשיר והחנות ממשיכים לעבוד.", "An Apple advertising and measurement address. The device and the store keep working."),
+    (("cloudflare-dns.com", "doh.opendns.com", "dns.nextdns.io", "doh.cleanbrowsing.org", "dns.google", "dns.quad9.net", "dns.adguard.com", "dns.adguard-dns.com"), "doh", "שירות DNS מוצפן. מכשיר שמשתמש בו עוקף את הסינון של הרשת.", "An encrypted DNS service. A device that uses it goes around this network's filter."),
+    (("grabify.link", "iplogger.org", "iplogger.com"), "iplog", "שירות של קישורים שחושפים את כתובת ה-IP של מי שלוחץ עליהם.", "A service of links that reveal the IP address of whoever clicks them."),
+    (("temu.com",), "custom", "Temu, חנות אונליין.", "Temu, an online shop."),
+    (("pinduoduo.com", "yangkeduo.com"), "custom", "Pinduoduo, חנות אונליין מסין.", "Pinduoduo, a Chinese online shop."),
+]
+AD_NAME_RE = re.compile(r"(^|[.-])(ads?\d*|adserver|adservices?|adtech|analytics|metrics?\d*|smetrics|track|tracker|tracking|trk|telemetry|pixel|stats?|logser|logservice\d*)([.-]|$)")
+LIST_NAMES = {"StevenBlack": "StevenBlack", "hagezi": "HaGeZi", "blocklistproject": "The Block List Project", "perflyst": "Perflyst", "Perflyst": "Perflyst",
+              "hosts.oisd.nl": "OISD", "big.oisd.nl": "OISD", "small.oisd.nl": "OISD", "nsfw.oisd.nl": "OISD", "adguardteam.github.io": "AdGuard", "AdguardTeam": "AdGuard", "v.firebog.net": "Firebog"}
+FOCUS_LABELS = {"social": ("רשתות חברתיות", "social networks"), "video": ("סרטונים", "video"), "games": ("משחקים", "games")}
+
+
+def _known_site(d):
+    hit = [(len(s), k) for k in KNOWN_SITES for s in k[0] if d == s or d.endswith("." + s)]
+    return max(hit, key=lambda x: x[0])[1] if hit else None
+
+
+def _join(words):
+    words = list(words)
+    if len(words) < 2:
+        return "".join(words)
+    last = words[-1]
+    return ", ".join(words[:-1]) + (L(" ו" + ("" if re.match(r"[א-ת]", last) else "-"), " and ")) + last
+
+
+def _why_device(ip):
+    """(addresses, groups) of the device that asked; groups None when the device is not known."""
+    if not IP_RE.match(ip) or ip in ("127.0.0.1", "::1"):
+        return {ip}, None
+    pairs = neigh_macs()
+    mac = next((m for a, m in pairs if a == ip), "")
+    ips = {a for a, m in pairs if mac and m == mac} | {ip}
+    return ips, set(_client_groups({"ips": [ip], "mac": mac}, ftl.call("GET", "/clients").get("clients", [])))
+
+
+def block_why(body):
+    """For the block page: what the address is, why it is blocked on the device that asked, and who decided. No names of devices or
+    addresses of the home: anyone on the network can read it."""
+    d = clean_domain(body.get("domain"))
+    ip = str(body.get("ip") or "").replace("::ffff:", "")
+    try:
+        ips, groups = _why_device(ip)
+    except Exception:
+        ips, groups = {ip}, None
+    out = []
+
+    def add(kind, he, en):
+        title = {"what": ("מה זה", "What it is"), "why": ("למה זה חסום", "Why it is blocked"), "by": ("לפי מה זה נחסם", "What the block is based on"), "note": ("טוב לדעת", "Good to know")}[kind]
+        if he:
+            out.append({"kind": kind, "title": L(*title), "text": L(he, en)})
+
+    def done(key, he, en):
+        return {"ok": True, "domain": d, "category": key, "label": L(he, en), "items": out}
+    st = load_state()
+    # 1. the whole device is cut off, or in homework mode
+    cut = next((st["blocked"][a] for a in ips if a in st.get("blocked", {})), None)
+    if cut:
+        sch = next((s for s in st.get("schedules", []) if s.get("id") == cut.get("schedule")), None) if cut.get("schedule") else None
+        till = sch["end"] if sch else time.strftime("%H:%M", time.localtime(cut["until"])) if cut.get("until") else ""
+        add("why", (f"עכשיו זמן שינה, והאינטרנט במכשיר הזה כבוי עד {till}." if sch else "האינטרנט במכשיר הזה נותק" + (f" עד {till}." if till else " עד שמי שמנהל את הרשת יחזיר אותו.")),
+            (f"It is bedtime, and the internet on this device is off until {till}." if sch else "The internet on this device was cut off" + (f" until {till}." if till else " until whoever manages the network turns it back on.")))
+        add("note", "החסימה היא של כל האינטרנט במכשיר, ולא בגלל האתר הזה.", "The whole internet is off on this device. It is not because of this site.")
+        return done("cut", "האינטרנט במכשיר מנותק", "Internet is off on this device")
+    foc = next((st["focus"][a] for a in ips if a in st.get("focus", {})), None)
+    if foc and any(re.search(p, d) for c in foc.get("cats", []) for p in FOCUS_CATEGORIES.get(c, [])):
+        till, names = time.strftime("%H:%M", time.localtime(foc.get("until") or 0)), [FOCUS_LABELS[c] for c in foc["cats"] if c in FOCUS_LABELS]
+        add("why", f"במכשיר הזה פעיל מצב שיעורים עד {till}. בזמן הזה סגורים: {', '.join(n[0] for n in names)}.", f"Homework mode is on for this device until {till}. Closed meanwhile: {', '.join(n[1] for n in names)}.")
+        add("note", "האתר ייפתח לבד בסוף מצב השיעורים.", "The site opens by itself when homework mode ends.")
+        return done("focus", "מצב שיעורים", "Homework mode")
+
+    # 2. the lists and rules that apply to this device
+    def found(name):
+        res = ftl.call("GET", f"/search/{q(name)}?partial=false&N=100&debug=false").get("search", {})
+        ls = [g for g in res.get("gravity", []) if g.get("enabled") and g.get("type") != "allow"]
+        rs = [r for r in res.get("domains", []) if r.get("enabled") and r.get("type") == "deny" and not (r.get("comment") or "").startswith("pihole-plus")]
+        if groups is not None:  # a rule for the TVs is not the reason on a computer
+            mine = [[x for x in xs if groups & set(x.get("groups") or [])] for xs in (ls, rs)]
+            if mine[0] or mine[1]:
+                return mine
+        return [ls, rs]
+    lists, rules = found(d)
+    via = ""
+    if not lists and not rules:  # blocked through the address it points to, or by the DNS provider
+        try:
+            for x in ftl.call("GET", "/queries?" + urllib.parse.urlencode({"domain": d, "length": 30})).get("queries", []):
+                if x.get("cname") and "CNAME" in (x.get("status") or ""):
+                    via = clean_domain(x["cname"])
+                    lists, rules = found(via)
+                    break
+                if (x.get("status") or "").startswith("EXTERNAL_BLOCKED"):
+                    add("why", "ספק ה-DNS שהרשת משתמשת בו חוסם את הכתובת הזאת, בדרך כלל בגלל חשש אבטחה.", "The DNS provider this network uses blocks this address, usually over a security concern.")
+                    return done("upstream", "חסימה של ספק ה-DNS", "Blocked by the DNS provider")
+        except Exception:
+            pass
+    # 3. in words
+    known = _known_site(d) or (via and _known_site(via)) or None
+    order = [c[0] for c in CATEGORY_RULES]
+    keys = [categorize((g.get("address") or "") + " " + (g.get("comment") or ""))["key"] for g in lists] + \
+           [k for k in (categorize(r.get("comment") or "")["key"] for r in rules if r.get("kind") == "regex") if k in ("porn", "gambling")]
+    key = min(keys, key=lambda k: order.index(k) if k in order else 99) if keys else "custom"
+    guess = False
+    if known and known[1] != "custom" and key not in ("phishing", "ransomware"):
+        key = known[1]
+    elif key == "custom" and AD_NAME_RE.search(d):
+        key, guess = "ads", True
+    what, why = WHY[key]
+    if via:
+        add("what", f"האתר הזה נטען דרך {via}, וזו הכתובת שחסומה. {known[2] if known else what[0]}", f"This site loads through {via}, and that is the blocked address. {known[3] if known else what[1]}")
+    elif known:
+        add("what", known[2], known[3])
+    elif guess:
+        add("what", "לפי השם שלה, זו כנראה כתובת של פרסומות או מדידה ולא אתר רגיל.", "Judging by its name, this is probably an ad or measurement address, not an ordinary site.")
+    else:
+        add("what", *what)
+    add("why", *why)
+    names = []
+    for g in lists:
+        n = list_name(g.get("address") or "").split("/")
+        n = LIST_NAMES.get(n[0], n[0])
+        if n and n not in names:
+            names.append(n)
+    note = next((c for c in ((r.get("comment") or "").strip() for r in rules if r.get("kind") == "exact") if " " in c and not c.startswith("Added")), "")
+    more = len(names) - 3
+    shown = names[:3] + ([L(f"עוד {more}", f"{more} more")] if more > 0 else [])
+    if names:
+        one = len(names) == 1
+        add("by", (f"הכתובת מופיעה ברשימת חסימה ציבורית: {_join(shown)}." if one else f"הכתובת מופיעה ב-{len(names)} רשימות חסימה ציבוריות: {_join(shown)}.")
+            + (" בנוסף, מי שמנהל את הרשת הוסיף חוק שחוסם אותה." if rules else ""),
+            (f"The address is on a public blocklist: {_join(shown)}." if one else f"The address is on {len(names)} public blocklists: {_join(shown)}.")
+            + (" Whoever manages the network also added a rule that blocks it." if rules else ""))
+    elif rules:
+        add("by", "יש חוק שנוסף במיוחד ברשת הזאת. זה לא מגיע מרשימת חסימה ציבורית." + (f" ההערה שנרשמה: {note}" if note else ""),
+            "A rule added specially on this network. It does not come from a public blocklist." + (f" The note says: {note}" if note else ""))
+    cat = next((c for c in CATEGORY_RULES if c[0] == key), None)
+    return done(key, *((cat[2], cat[3]) if cat else {"doh": ("עקיפת הסינון", "Bypassing the filter"), "custom": ("חוק שנקבע ברשת הזאת", "A rule set on this network"), "iplog": ("קישורים שחושפים כתובת IP", "Links that reveal an IP address")}.get(key, ("רשימת חסימה כללית", "General blocklist"))))
+
+
 READ_ONLY = {
     "sites": sites_status,
     "vt_status": vt_status,
@@ -4515,6 +4714,7 @@ READ_ONLY = {
     "health": lambda b: health(),
     "devices": lambda b: devices(),
     "check_domain": lambda b: check_domain(b.get("domain", "")),
+    "block_why": block_why,
     "ai_config": lambda b: ai_config_get(),
     "ai_insight": lambda b: ai_insight(False),
     "update_log": lambda b: update_log_tail(),

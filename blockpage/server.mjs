@@ -224,70 +224,18 @@ const PAGE_CSS = `
     code { direction: ltr; unicode-bidi: embed; background: #060a12; padding: 1px 6px; border-radius: 6px; }`;
 
 function blockReason(req, res, rawHost) {
-  const u = new URL(req.url || '/', 'http://x');
-  const lang = u.searchParams.get('lang') === 'en' ? 'en' : 'he';
-  const domain = cleanHost(rawHost);
-  if (!domain) { sendJson(res, 200, { ok: false, items: [] }); return; }
-  const body = Buffer.from(JSON.stringify({ domain }));
-  const r = http.request({
-    hostname: '127.0.0.1', port: 8095, path: '/check_domain', method: 'POST', timeout: 5000,
-    headers: {
-      'Content-Type': 'application/json', 'Content-Length': body.length,
-      'X-Plus-Token': readPlusToken(), 'X-Orig-Method': 'POST', 'X-Lang': lang
-    }
-  }, (pr) => {
+  const lang = /[?&]lang=en\b/.test(req.url || '') ? 'en' : 'he';
+  const none = () => { if (!res.headersSent) sendJson(res, 200, { ok: false, items: [] }); }; // the page keeps its general sentence
+  const domain = cleanHost(rawHost), token = readPlusToken();
+  if (!domain || !token) { none(); return; }
+  const body = JSON.stringify({ domain, ip: req.socket.remoteAddress || '' });
+  const r = http.request({ hostname: '127.0.0.1', port: 8095, path: '/block_why', method: 'POST', timeout: 8000, headers: {
+    'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), 'X-Plus-Token': token, 'X-Orig-Method': 'POST', 'X-Lang': lang } }, (pr) => {
     const parts = []; pr.on('data', (c) => parts.push(c));
-    pr.on('end', () => {
-      try {
-        const d = JSON.parse(Buffer.concat(parts).toString());
-        const items = [];
-        const cats = (d.categories || []).map((c) => c && c.label).filter(Boolean);
-        if (cats.length) {
-          items.push({
-            title: lang === 'he' ? 'קטגוריה' : 'Category',
-            text: [...new Set(cats)].join(', ')
-          });
-        }
-        const lists = (d.lists || []).filter((l) => l && l.enabled);
-        if (lists.length) {
-          const names = lists.map((l) => {
-            const name = (l.comment || '').trim() || (l.address || '').replace(/^https?:\/\//, '').split('/').pop() || 'Blocklist';
-            const grp = (l.groups || []).length ? ` (${l.groups.join(', ')})` : '';
-            return name + grp;
-          });
-          items.push({
-            title: lang === 'he' ? (lists.length > 1 ? 'רשימות חסימה' : 'רשימת חסימה') : (lists.length > 1 ? 'Blocklists' : 'Blocklist'),
-            text: [...new Set(names)].join(' · ')
-          });
-        }
-        const denyRules = (d.rules || []).filter((x) => x && x.type === 'deny' && x.enabled !== false);
-        if (denyRules.length) {
-          const rText = denyRules.map((x) => {
-            const kind = x.kind === 'regex' ? 'Regex' : (lang === 'he' ? 'מדויק' : 'exact');
-            const cmt = x.comment ? ` — ${x.comment}` : '';
-            return `${x.domain} (${kind})${cmt}`;
-          });
-          items.push({
-            title: lang === 'he' ? 'חוק חסימה ידני' : 'Custom block rule',
-            text: rText.join(' · ')
-          });
-        }
-        if (!items.length) {
-          items.push({
-            title: lang === 'he' ? 'סינון DNS' : 'DNS Filter',
-            text: lang === 'he'
-              ? 'הדומיין נחסם על ידי רשימת סינון או כלל אבטחה פעיל ב-Pi-hole.'
-              : 'This domain is blocked by an active Pi-hole filter list or rule.'
-          });
-        }
-        sendJson(res, 200, { ok: true, items });
-      } catch {
-        sendJson(res, 200, { ok: false, items: [] });
-      }
-    });
+    pr.on('end', () => { try { const d = JSON.parse(Buffer.concat(parts).toString()); if (d.ok) sendJson(res, 200, d); else none(); } catch { none(); } });
   });
   r.on('timeout', () => r.destroy(new Error('timeout')));
-  r.on('error', () => { if (!res.headersSent) sendJson(res, 200, { ok: false, items: [] }); });
+  r.on('error', none);
   r.end(body);
 }
 
@@ -681,7 +629,7 @@ function pageScript(opts) { // runs inside the uploaded page; touches only what 
   if (!why.length) return;
   const show = (s) => why.forEach((e) => { e.textContent = s; });
   if (opts.preview) { show(t.reason); return; }
-  fetch(`/__pp/reason?lang=${opts.he ? 'he' : 'en'}`).then((r) => r.json()).then((j) => { if (j.items && j.items.length) show(j.items.map((i) => `${i.title}: ${i.text}`).join(' · ')); }).catch(() => {});
+  fetch(`/__pp/reason?lang=${opts.he ? 'he' : 'en'}`).then((r) => r.json()).then((j) => { if (j.items && j.items.length) show(j.items.map((i) => i.text).join(' ')); }).catch(() => {});
 }
 function ownPage(host, he, draft) { // '' = none, show the built-in page
   const text = readFresh(draft ? PAGE_DRAFT : PAGE);
