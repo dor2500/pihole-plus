@@ -3972,17 +3972,17 @@ def filters_set(body):
 # --------------------------------------------------------------------------- sites whose ads are left alone
 # "Don't block ads on this site." DNS can't see which page asked for an address, and the ad networks a site uses also serve
 # thousands of others, so allowing them outright would bring the ads back everywhere. Instead: the site's own addresses are
-# always allowed, and the networks it uses open only for the device that is visiting it, while it is visiting.
+# always allowed, and the networks it uses open only for the device that is visiting it, while it is visiting: a browser on
+# the site asks for its address again whenever the last answer expires, so silence for a little longer means it has left.
 SITE_GROUP = "pihole-plus-sites"
 SITE_COMMENT = "Pi-hole Plus: site exception"
-SITE_WINDOW = 15 * 60   # networks stay open this long after the device last asked for the site
 SITE_LEARN = 12         # seconds after a request to the site in which other blocked requests are taken to belong to it
 SITE_MAX = 200
 GOOGLE_ADS = ("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adtrafficquality.google", "googletagservices.com",
               "2mdn.net", "adservice.google.com", "google-analytics.com", "googletagmanager.com", "imasdk.googleapis.com")
 NEVER_OPEN = {"phishing", "scam", "ransomware", "malware", "crypto", "porn", "gambling", "drugs"}
 _sites_lock = threading.RLock()
-_site_open = {}  # address of a device -> {"until", "sites"}
+_site_open = {}  # address of a device -> {"until", "window", "name", "site"}
 
 
 def site_of(host):
@@ -4119,7 +4119,14 @@ def _site_learn(site, hosts):
     return add
 
 
-def _site_open_for(ip, until, site):
+def _site_window(host):
+    """Seconds without a request after which the device is no longer on the site: the life of the answer it got, and a bit."""
+    out = subprocess.run(["dig", "+noall", "+answer", "+time=2", "+tries=1", "@127.0.0.1", host], capture_output=True, text=True, timeout=6).stdout
+    ttl = [int(x) for x in re.findall(r"^\S+\s+(\d+)\s+IN", out, re.M)]
+    return min(330, max(60, (min(ttl) if ttl else 60) + 45))
+
+
+def _site_open_for(ip, window, site):
     """Puts a visiting device in the group that may reach the ad networks, on top of the groups it has. Returns its addresses."""
     with state_lock:
         st = load_state()
@@ -4141,7 +4148,7 @@ def _site_open_for(ip, until, site):
                 subnet = any("/" in str(c["client"]) for c in clients)  # these beat an entry by MAC
                 ftl.call("POST", "/clients", {"client": mac if MAC_RE.match(mac) and not subnet else ip, "groups": sorted(set(groups) | {gid}), "comment": SITE_COMMENT})
         for a in set(dev["ips"]) | {ip}:
-            _site_open[a] = {"until": until, "name": dev.get("name") or dev.get("vendor") or ip, "site": site}
+            _site_open[a] = {"until": time.time() + window, "window": window, "name": dev.get("name") or dev.get("vendor") or ip, "site": site}
         if site in st.get("sites", {}):
             st["sites"][site]["visited"] = int(time.time())
             save_state(st)
@@ -4164,7 +4171,7 @@ def sites_loop():
     cursor, swept, recent, visits = time.time(), 0, {}, {}
     same = {}  # a device asks from several addresses (IPv4 and IPv6)
     while True:
-        pause = 0.5
+        pause = 0.25
         try:
             sites = _sites()
             now = time.time()
@@ -4173,7 +4180,7 @@ def sites_loop():
                 time.sleep(3)
                 continue
             rows = ftl.call("GET", f"/queries?from={cursor - 1:.3f}&length=1000").get("queries", [])
-            pause = min(5, max(0.5, (time.time() - now) * 15))  # at most a few percent of a slow machine
+            pause = min(5, max(0.25, (time.time() - now) * 15))  # at most a few percent of a slow machine
             fresh = sorted((r for r in rows if r["time"] > cursor), key=lambda r: r["time"])
             for r in fresh:
                 cursor = max(cursor, r["time"])
@@ -4183,9 +4190,17 @@ def sites_loop():
                 site = _under(d, sites)
                 if site:
                     visits[same.get(ip, ip)] = (site, r["time"])
-                    if sites[site]["mode"] == "visit" and _site_open.get(ip, {}).get("until", 0) < now + SITE_WINDOW - 60:
-                        for a in _site_open_for(ip, now + SITE_WINDOW, site):
+                    if sites[site]["mode"] != "visit":
+                        continue
+                    o = _site_open.get(ip)
+                    if not o:
+                        for a in _site_open_for(ip, 90, site):  # open first, then find out for how long
                             same[a] = same.get(ip, ip)
+                        o, window = _site_open.get(ip), _site_window(d)
+                        for a in [a for a in _site_open if o and same.get(a, a) == same.get(ip, ip)]:
+                            _site_open[a]["window"] = window
+                    for a in [a for a in _site_open if o and same.get(a, a) == same.get(ip, ip)]:
+                        _site_open[a].update(until=r["time"] + _site_open[a]["window"], site=site)
                 elif r.get("status") in BLOCKED_STATUSES:
                     v = visits.get(same.get(ip, ip))
                     key = (same.get(ip, ip), d)
@@ -4194,11 +4209,12 @@ def sites_loop():
                         added = _site_learn(v[0], [d])
                         if added:
                             log("site exception", v[0], "also uses", ", ".join(added))
-                    elif not v or r["time"] - v[1] > SITE_WINDOW:
+                    elif not v or r["time"] - v[1] > 120:
                         recent[key] = now
-            if now - swept > 30:
+            left = [a for a, o in _site_open.items() if o["until"] <= now]
+            if left or now - swept > 60:
                 swept = now
-                for a in [a for a, o in _site_open.items() if o["until"] <= now]:
+                for a in left:
                     _site_open.pop(a)
                 for k in [k for k, t in recent.items() if now - t > 1800]:
                     recent.pop(k)
