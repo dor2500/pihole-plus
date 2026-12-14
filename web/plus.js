@@ -314,6 +314,7 @@
   const TOOLS = [
     { id: "ai", icon: "fa-wand-magic-sparkles", he: "עוזר AI", en: "AI assistant", open: openAI },
     { id: "check", icon: "fa-magnifying-glass-chart", he: "למה האתר חסום?", en: "Why is it blocked?", open: () => openCheck() },
+    { id: "virustotal", icon: "fa-virus-slash", he: "בדיקת VirusTotal", en: "VirusTotal check", open: () => openVirusTotal() },
     { id: "devices", icon: "fa-mobile-screen-button", he: "מכשירים בבית", en: "Home devices", open: openDevices },
     { id: "filters", icon: "fa-shield-halved", he: "בדיקת חסימה", en: "Blocking check", open: openFilters },
     { id: "sites", icon: "fa-handshake", he: "אתרים עם פרסומות", en: "Sites with ads", open: () => openSites() },
@@ -716,10 +717,12 @@
           <div class="pp-row"><button class="pp-btn pp-btn-primary pp-btn-sm" data-q="60">${T("פתח לשעה", "Open 1 hour")}</button>
           <button class="pp-btn pp-btn-ghost pp-btn-sm" data-q="day">${T("עד מחר", "Until tomorrow")}</button>
           <button class="pp-btn pp-btn-ghost pp-btn-sm" data-q="why" title="${T("למה זה חסום?", "Why is it blocked?")}"><i class="fa-solid fa-magnifying-glass"></i></button>
+          <button class="pp-btn pp-btn-ghost pp-btn-sm" data-q="vt" title="${T("בדוק ב-VirusTotal", "Check on VirusTotal")}" aria-label="${T("בדוק ב-VirusTotal", "Check on VirusTotal")}"><i class="fa-solid fa-virus-slash"></i></button>
           <button class="pp-icon-btn pp-btn-xs" data-q="no" title="${T("דחה", "Decline")}" aria-label="${T("דחה", "Decline")}"><i class="fa-solid fa-xmark"></i></button></div></li>`).join("")}</ul></div>`;
       holder.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", async () => {
         const d = b.closest("li").dataset.d, m = b.dataset.q;
         if (m === "why") { openCheck(d); return; }
+        if (m === "vt") { openVirusTotal(d); return; }
         b.disabled = true;
         try {
           if (m !== "no") {
@@ -1129,6 +1132,94 @@
     for (const [k, v] of map) if (a.includes(k)) return v;
     return T("רשימת חסימה", "Blocklist");
   }
+  // ------------------------------------------------------------------ VirusTotal: is the site safe, and should it be opened
+  function openVirusTotal(initial) {
+    const c = el(`<div class="pp-check pp-no-tr">
+      <p class="pp-muted">${T("האתר נשלח ל-VirusTotal, ועשרות מנועי אבטחה בודקים אותו. אם הוא נקי, אפשר להחריג אותו מהחסימה.", "The site is sent to VirusTotal and checked by dozens of security engines. If it is clean, you can exempt it from blocking.")}</p>
+      <form class="pp-row"><input class="pp-input" dir="ltr" placeholder="example.com" value="${esc(initial || "")}" aria-label="${T("אתר", "Site")}"><button class="pp-btn pp-btn-primary">${T("בדוק", "Check")}</button></form>
+      <div class="pp-check-result" aria-live="polite"></div><div data-foot></div></div>`);
+    openPanel("virustotal", T("בדיקת VirusTotal", "VirusTotal check"), "fa-virus-slash", c);
+    const res = c.querySelector(".pp-check-result"), inp = c.querySelector("form input"), foot = c.querySelector("[data-foot]");
+    let turn = 0;
+    const gui = (d) => `<a class="pp-btn pp-btn-ghost" href="https://www.virustotal.com/gui/domain/${encodeURIComponent(d)}" target="_blank" rel="noopener">${T("פתח ב-VirusTotal", "Open on VirusTotal")}</a>`;
+    const head = (cls, icon, d, text) => `<div class="pp-verdict ${cls}"><i class="fa-solid ${icon}"></i><div><b dir="ltr">${esc(d)}</b><span>${text}</span></div></div>`;
+    function askKey(d) {
+      foot.innerHTML = "";
+      res.innerHTML = `<h5>${T("חיבור חד-פעמי", "One-time setup")}</h5><ol class="pp-steps">
+        <li>${T("הירשם בחינם או התחבר ב-", "Sign up (free) or sign in at ")}<a href="https://www.virustotal.com/gui/join-us" target="_blank" rel="noopener">virustotal.com</a></li>
+        <li>${T("פתח את ", "Open ")}<a href="https://www.virustotal.com/gui/my-apikey" target="_blank" rel="noopener">${T("דף המפתח שלך", "your key page")}</a>${T(" והעתק את המפתח", " and copy the key")}</li><li>${T("הדבק אותו כאן:", "Paste it here:")}</li></ol>
+        <form data-keyform><input class="pp-input" type="password" dir="ltr" autocomplete="off" placeholder="API key" aria-label="API key"><div class="pp-row-end pp-gap"><button class="pp-btn pp-btn-primary">${T("שמור", "Save")}</button></div></form>
+        <p class="pp-muted pp-small">${T("המפתח נשמר רק בשרת שלך. מפתח חינמי מספיק ל-4 פניות בדקה ו-500 ביום, לשימוש אישי.", "The key is kept only on your server. A free key allows 4 requests a minute and 500 a day, for personal use.")}</p>
+        ${d ? `<div class="pp-row"><span class="pp-muted pp-small">${T("בלי מפתח אפשר לבדוק ידנית:", "Without a key you can check by hand:")}</span> ${gui(d)}</div>` : ""}`;
+      res.querySelector("[data-keyform]").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const b = e.target.querySelector("button"), k = e.target.querySelector("input").value.trim();
+        if (!k) return;
+        b.disabled = true;
+        try { await api("vt_key", { key: k }); toast(T("המפתח נשמר", "Key saved"), "ok"); res.innerHTML = ""; footer(true); if (inp.value.trim()) run(); }
+        catch (err) { toast(err.message, "err"); b.disabled = false; }
+      });
+    }
+    function footer(ready) {
+      foot.innerHTML = ready ? `<p class="pp-muted pp-small">${T("שם האתר שתבדוק נשלח ל-VirusTotal, והתוצאה שם גלויה לכולם.", "The name of the site you check is sent to VirusTotal, and the result there is public.")} <button class="pp-link" data-rm>${T("הסר מפתח", "Remove key")}</button></p>` : "";
+      const rm = foot.querySelector("[data-rm]");
+      if (rm) rm.addEventListener("click", async () => {
+        if (!(await confirmBox(T("להסיר את המפתח?", "Remove key?"), "VirusTotal", T("הסר", "Remove"), true))) return;
+        try { await api("vt_key", { remove: true }); turn++; askKey(inp.value.trim()); } catch (e) { toast(e.message, "err"); }
+      });
+    }
+    function show(r) {
+      const who = `<p class="pp-small"><bdi>${esc(r.flagged.join(", "))}</bdi></p>`;
+      const n = r.flagged_n, of = r.total;
+      let h = "";
+      if (r.verdict === "bad") h = head("pp-bad", "fa-virus", r.domain, T(`מסוכן: ${n} מתוך ${of} מנועים מזהירים ממנו`, `Dangerous: ${n} of ${of} engines warn about it`)) + who + `<p>${T("לא מומלץ לפתוח אותו, ולכן אין כאן אפשרות החרגה.", "Opening it is not recommended, so it can't be exempted here.")}</p>`;
+      else if (r.verdict === "doubt") h = head("pp-warnv", "fa-triangle-exclamation", r.domain, n === 1 ? T(`לא ודאי: מנוע אחד מתוך ${of} מזהיר ממנו`, `Not certain: 1 of ${of} engines warns about it`) : T(`לא ודאי: ${n} מתוך ${of} מנועים מזהירים ממנו`, `Not certain: ${n} of ${of} engines warn about it`)) + who + `<p>${T("זו יכולה להיות אזעקת שווא. בדוק את הפרטים ב-VirusTotal לפני שאתה פותח אותו.", "It may be a false alarm. Look at the details on VirusTotal before opening it.")}</p>`;
+      else if (r.verdict === "unknown") h = head("pp-warnv", "fa-circle-question", r.domain, T("מעט מדי מנועים בדקו את האתר, אז אי אפשר לקבוע", "Too few engines checked the site to tell"));
+      else {
+        h = head("pp-good", "fa-circle-check", r.domain, T(`נקי: אף אחד מ-${of} המנועים לא מזהיר ממנו`, `Clean: none of the ${of} engines warn about it`));
+        if (r.blocked.length) h += `<div class="pp-vt-ask"><b>${T("להחריג אותו מהחסימה?", "Exempt it from blocking?")}</b>
+          <p class="pp-small">${r.why.length ? T("חסום אצלך בגלל: ", "Blocked here because of: ") + esc(r.why.join(", ")) + ". " : ""}${T("VirusTotal בודק אם האתר מסוכן, לא אם הוא מציג פרסומות או מתאים לילדים.", "VirusTotal checks whether a site is dangerous, not whether it shows ads or suits children.")}</p>
+          <p class="pp-small">${T("ייפתח בכל המכשירים: ", "Will open on all devices: ")}<bdi dir="ltr">${esc(r.blocked.join(", "))}</bdi></p>
+          <div class="pp-row"><button class="pp-btn pp-btn-primary" data-yes>${T("כן, החרג", "Yes, exempt it")}</button><button class="pp-btn pp-btn-ghost" data-no>${T("לא, השאר חסום", "No, keep it blocked")}</button></div></div>`;
+        else h += `<p>${r.blocking_on ? T("הוא לא חסום אצלך, אז אין צורך להחריג אותו.", "It isn't blocked here, so there is nothing to exempt.") : T("החסימה כבויה כרגע, אז הוא פתוח.", "Blocking is switched off right now, so it is open.")}</p>`;
+      }
+      res.innerHTML = h + `<div class="pp-row-end pp-gap">${gui(r.domain)}</div>`;
+      const ask = res.querySelector(".pp-vt-ask");
+      if (!ask) return;
+      ask.querySelector("[data-no]").addEventListener("click", () => { ask.innerHTML = `<p>${T("האתר נשאר חסום.", "The site stays blocked.")}</p>`; });
+      ask.querySelector("[data-yes]").addEventListener("click", async (e) => {
+        e.target.disabled = true;
+        try {
+          for (const d of r.blocked) await api("action", { action: "allow_domain", domain: d });
+          ask.innerHTML = `<p><i class="fa-solid fa-circle-check"></i> ${T("האתר הוחרג. אם הוא עדיין לא נפתח, רענן את הדפדפן או חכה דקה.", "The site is exempt. If it still doesn't open, refresh the browser or wait a minute.")}</p>`;
+          for (const d of r.blocked) api("unblock_request_done", { domain: d }).catch(() => {});
+        } catch (err) { toast(err.message, "err"); e.target.disabled = false; }
+      });
+    }
+    async function run() {
+      const d = inp.value.trim(), my = ++turn, live = () => my === turn && c.isConnected;
+      if (!d) return;
+      res.innerHTML = `<p role="status"><i class="fa-solid fa-spinner fa-spin"></i> ${T("VirusTotal בודק את האתר. זה לוקח בדרך כלל עד דקה.", "VirusTotal is checking the site. This usually takes up to a minute.")}</p><div class="pp-skeleton"></div>`;
+      const until = Date.now() + 4 * 60000, pause = (s) => new Promise((r) => setTimeout(r, s * 1000));
+      try {
+        let s = await api("vt_scan", { domain: d });
+        while (s.busy && live() && Date.now() < until) { await pause(20); if (live()) s = await api("vt_scan", { domain: d }); }
+        if (!live()) return;
+        if (s.need_key) return askKey(s.domain);
+        while (s.id && live() && Date.now() < until) {
+          await pause(20);
+          if (!live()) return;
+          const r = await api("vt_result", { domain: s.domain, id: s.id });
+          if (!live()) return;
+          if (!r.wait) return show(r);
+        }
+        if (live()) res.innerHTML = `<p>${T("אין עדיין תשובה. ייתכן שהבדיקה מתעכבת או שנגמרו הפניות של המפתח להיום.", "No answer yet. The scan may be delayed, or the key's requests for today are used up.")}</p><div class="pp-row">${gui(s.domain)}</div>`;
+      } catch (err) { if (live()) res.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
+    }
+    c.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); run(); });
+    api("vt_status").then((s) => { if (!s.ready) askKey(initial || ""); else { footer(true); if (initial) run(); } }).catch((e) => { res.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; });
+  }
+
   function openCheck(initial) {
     const c = el(`<div class="pp-check pp-no-tr">
       <p class="pp-muted">${T("הקלד אתר שלא נפתח, ואגיד לך אם Pi-hole חוסם אותו ולמה.", "Type a site that doesn't open and I'll tell you if and why it's blocked.")}</p>
@@ -1157,6 +1248,7 @@
         h += '<div class="pp-row-end pp-gap">';
         if (r.verdict === "blocked" || r.verdict === "blocked_some") h += `<button class="pp-btn pp-btn-primary" data-tmp="10"><i class="fa-solid fa-clock"></i> ${T("פתח ל-10 דק'", "Allow for 10 min")}</button><button class="pp-btn pp-btn-ghost" data-tmp="60"><i class="fa-solid fa-clock"></i> ${T("לשעה", "For 1 hour")}</button><button class="pp-btn pp-btn-ghost" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח לתמיד", "Allow for good")}</button>`;
         if (r.verdict === "clean" || r.verdict === "allowed") h += `<button class="pp-btn pp-btn-danger" data-do="deny"><i class="fa-solid fa-ban"></i> ${T("חסום את האתר", "Block site")}</button>`;
+        h += `<button class="pp-btn pp-btn-ghost" data-do="vt"><i class="fa-solid fa-virus-slash"></i> ${T("בדוק ב-VirusTotal", "Check on VirusTotal")}</button>`;
         h += `<button class="pp-btn pp-btn-ghost" data-do="site"><i class="fa-solid fa-handshake"></i> ${T("אל תחסום פרסומות באתר", "Leave this site's ads alone")}</button>`;
         h += `<button class="pp-btn pp-btn-ghost" data-do="ai"><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("שאל את ה-AI", "Ask AI")}</button></div>`;
         res.innerHTML = h;
@@ -1171,6 +1263,7 @@
         res.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", async () => {
           const k = b.dataset.do;
           if (k === "site") { openSites(r.domain); return; }
+          if (k === "vt") { openVirusTotal(r.domain); return; }
           if (k === "ai") { closePanel(); setTimeout(() => { openAI(); const ta = $(".pp-chat textarea"); if (ta) { ta.value = T(`למה האתר ${r.domain} חסום ומה עושים?`, `Why is ${r.domain} blocked?`); ta.focus(); } }, 280); return; }
           const ok = await confirmBox(k === "allow" ? T("לפתוח את האתר?", "Allow this site?") : T("לחסום את האתר?", "Block this site?"), r.domain, k === "allow" ? T("פתח", "Allow") : T("חסום", "Block"), k !== "allow");
           if (!ok) return;
@@ -2021,5 +2114,5 @@
     if (c) openCheck(c[1]);
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openFilters, openSites, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
+  window.PiholePlus = { openAI, openCheck, openVirusTotal, openDevices, openHealth, openSettings, openPalette, openFilters, openSites, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();

@@ -210,6 +210,9 @@ def plus_api(ep, body):
         return {"updating": False, "others": ["1.1.1.1"], "profiles": [
             {"target": 0, "names": ["Default"], "default": True, "devices": ["הטלפון של נועה", "מחשב נייד", "מדפסת"] if he else ["Noa's phone", "Laptop", "Printer"], "cats": cats(0, [6, 4, 8, 0])},
             {"target": 3, "names": ["טלוויזיות" if he else "TVs"], "default": False, "devices": ["טלוויזיה בסלון" if he else "Living room TV"], "cats": cats(3, [6, 6, 0, 0])}]}
+    if ep.startswith("vt_"):
+        return {"ready": True, "domain": "example.com", "id": "demo", "verdict": "clean", "flagged": [], "flagged_n": 0, "total": 95, "link": "",
+                "blocked": ["example.com"], "why": ["פרסומות ומעקב" if he else "Ads and trackers"], "blocking_on": True}
     if ep.startswith("youtube"):
         return {"installed": True, "active": True, "job": {"kind": "", "running": False, "error": "", "msg": ""},
                 "tvs": [{"id": "a1", "name": "טלוויזיה בסלון" if he else "Living room TV"}], "web": {"available": True, "macs": ["02:00:00:00:00:03"]}}

@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -707,10 +707,11 @@ def _live_lookup(d):
     """Ask Pi-hole for the domain the same way a device does. blocked=None means 'could not tell'."""
     try:
         r = subprocess.run(["dig", "+time=2", "+tries=1", "@127.0.0.1", d, "A"], capture_output=True, text=True, timeout=6)
-        answers = re.findall(r"\sIN\s+A\s+(\S+)", r.stdout)
+        answers = re.findall(r"^[^;\s]\S*\s+\d+\s+IN\s+A\s+(\S+)", r.stdout, re.M)
         status = (re.search(r"status: (\w+)", r.stdout) or [None, ""])[1]
-        if any(a in BLOCKED_ANSWERS for a in answers):
-            return {"blocked": True, "answer": answers[0], "status": status}
+        # Pi-hole marks a blocked answer (EDE 15), also when it answers with the server's own address to show the block page
+        if any(a in BLOCKED_ANSWERS for a in answers) or re.search(r"EDE: 15\b", r.stdout):
+            return {"blocked": True, "answer": answers[0] if answers else "", "status": status}
         if answers:
             return {"blocked": False, "answer": answers[0], "status": status}
         return {"blocked": None, "answer": "", "status": status}
@@ -888,6 +889,117 @@ def add_domain_rule(domain, kind):
     except Exception:
         pass
     return {"status": "ok", "domain": d, "kind": kind}
+
+
+# --------------------------------------------------------------------------- VirusTotal
+# A free key allows 4 requests a minute, so the screen asks every 20 seconds or so whether the scan has finished.
+VT_FILE = f"{CONF_DIR}/virustotal.json"
+VT_API = os.environ.get("PP_VT_URL", "https://www.virustotal.com/api/v3")
+VT_LOCAL = re.compile(r"(^|\.)(local|lan|home|internal|localdomain|arpa|test|localhost|ts\.net)$|^[^.]+$|^[\d.]+$|^pi\.hole$")
+
+
+class VtBusy(Exception):
+    pass
+
+
+def _vt(path, form=None, key=None):
+    key = key or read_json(VT_FILE, {}).get("key")
+    req = urllib.request.Request(VT_API + path, data=urllib.parse.urlencode(form).encode() if form else None,
+                                 headers={"x-apikey": key or "", "Accept": "application/json", "User-Agent": "pihole-plus"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise VtBusy()
+        if e.code in (401, 403):
+            raise ApiError(L("VirusTotal לא קיבל את המפתח. החלף אותו.", "VirusTotal refused the key. Replace it."))
+        if e.code == 404:
+            return {}
+        raise ApiError(L(f"VirusTotal החזיר שגיאה ({e.code})", f"VirusTotal returned an error ({e.code})"))
+    except (OSError, ValueError):
+        raise ApiError(L("אין כרגע חיבור ל-VirusTotal", "VirusTotal can't be reached right now"))
+
+
+def vt_status(body=None):
+    return {"ready": bool(read_json(VT_FILE, {}).get("key"))}
+
+
+def vt_key(body):
+    if body.get("remove"):
+        if os.path.exists(VT_FILE):
+            os.remove(VT_FILE)
+        return vt_status()
+    k = str(body.get("key") or "").strip()
+    if not re.match(r"^[0-9a-zA-Z]{32,128}$", k):
+        raise ApiError(L("המפתח נראה לא תקין", "That key doesn't look valid"))
+    try:
+        _vt("/domains/example.com", key=k)
+    except VtBusy:
+        pass  # only a real key has a limit to reach
+    write_json(VT_FILE, {"key": k}, 0o600)
+    return vt_status()
+
+
+def vt_scan(body):
+    """Sends the site to VirusTotal. The result is read with vt_result."""
+    d = clean_domain(body.get("domain"))
+    if VT_LOCAL.search(d):
+        raise ApiError(L("זו כתובת של הרשת הביתית, ולכן היא לא נשלחת ל-VirusTotal", "This is an address of the home network, so it is not sent to VirusTotal"))
+    if not vt_status()["ready"]:
+        return {"need_key": True, "domain": d}
+    try:
+        r = _vt("/urls", {"url": f"http://{d}/"})
+    except VtBusy:
+        return {"domain": d, "busy": True}
+    sid = (r.get("data") or {}).get("id")
+    if not sid:
+        raise ApiError(L("VirusTotal לא קיבל את האתר", "VirusTotal did not accept the site"))
+    return {"domain": d, "id": sid}
+
+
+def _vt_count(stats, results):
+    flagged = sorted(n for n, r in (results or {}).items() if r.get("category") in ("malicious", "suspicious"))
+    s = {k: int((stats or {}).get(k) or 0) for k in ("malicious", "suspicious", "harmless", "undetected")}
+    return s, flagged
+
+
+def vt_result(body):
+    d = clean_domain(body.get("domain"))
+    sid = str(body.get("id") or "")
+    if not re.match(r"^[0-9A-Za-z_=-]{10,200}$", sid):
+        raise ApiError(L("לא זמין", "Not available"))
+    try:
+        a = (_vt(f"/analyses/{sid}").get("data") or {}).get("attributes") or {}
+        if a.get("status") != "completed":
+            return {"domain": d, "wait": True}
+        dom = (_vt(f"/domains/{q(d)}").get("data") or {}).get("attributes") or {}
+    except VtBusy:
+        return {"domain": d, "wait": True}
+    # the page that was just scanned, and what is known about the whole domain: the worse of the two counts
+    s1, f1 = _vt_count(a.get("stats"), a.get("results"))
+    s2, f2 = _vt_count(dom.get("last_analysis_stats"), dom.get("last_analysis_results"))
+    flagged = sorted(set(f1) | set(f2))
+    bad = max(s1["malicious"], s2["malicious"])
+    total = max(sum(s1.values()), sum(s2.values()))
+    if bad >= 3:
+        verdict = "bad"
+    elif flagged or bad or s1["suspicious"] or s2["suspicious"]:
+        verdict = "doubt"
+    else:
+        verdict = "clean" if sum(s1.values()) >= 10 else "unknown"
+    out = {"domain": d, "verdict": verdict, "flagged": flagged[:12], "flagged_n": max(len(flagged), bad), "total": total,
+           "link": f"https://www.virustotal.com/gui/domain/{d}", "blocked": [], "why": []}
+    if verdict == "clean":
+        c = check_domain(d)
+        if c["verdict"] in ("blocked", "blocked_some"):
+            out["blocked"].append(d)
+            out["why"] = [x["label"] for x in c["categories"]]
+        twin = d[4:] if d.startswith("www.") else "www." + d
+        if (d.startswith("www.") or site_of(d) == d) and _live_lookup(twin)["blocked"] is True:
+            out["blocked"].append(twin)  # the same site with or without www
+        out["blocking_on"] = c["blocking_on"]
+    return out
 
 
 def pause_blocking(minutes):
@@ -4397,6 +4509,7 @@ def site_remove(body):
 
 READ_ONLY = {
     "sites": sites_status,
+    "vt_status": vt_status,
     "filters": filters_status,
     "ping": lambda b: {"ok": True, "version": VERSION},
     "health": lambda b: health(),
@@ -4430,6 +4543,9 @@ READ_ONLY = {
 MUTATING = {
     "filters_set": filters_set,
     "site_add": site_add,
+    "vt_key": vt_key,
+    "vt_scan": vt_scan,
+    "vt_result": vt_result,
     "site_remove": site_remove,
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
     "ai_insight_refresh": lambda b: ai_insight(True),
