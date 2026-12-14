@@ -216,7 +216,15 @@ def plus_api(ep, body):
     if ep.startswith("youtube"):
         return {"installed": True, "active": True, "job": {"kind": "", "running": False, "error": "", "msg": ""},
                 "tvs": [{"id": "a1", "name": "טלוויזיה בסלון" if he else "Living room TV"}], "web": {"available": True, "macs": ["02:00:00:00:00:03"]}}
-    if ep.startswith("certs") or ep == "youtube_web_set":
+    if ep.startswith("certs") or ep in ("youtube_web_set", "blockpage_upload", "blockpage_set"):
+        page = CERTS.setdefault("page", {"live": None, "draft": None, "ask": True})
+        if ep == "blockpage_upload":
+            CERTS["draft"] = body["html"]
+            page["draft"] = {"name": body["name"], "size": len(body["html"].encode()), "at": int(time.time()), "missing": [], "has_domain": True, "has_ask": True}
+        if ep == "blockpage_set" and body["do"] == "use":
+            CERTS["live"], page["live"], page["draft"] = CERTS["draft"], page["draft"], None
+        if ep == "blockpage_set" and body["do"] in ("drop", "default"):
+            page["draft" if body["do"] == "drop" else "live"] = None
         off = CERTS.setdefault("off", False)
         if ep in ("certs_stop", "certs_start"):
             CERTS["off"] = off = ep == "certs_stop"
@@ -226,7 +234,7 @@ def plus_api(ep, body):
             return {"web": {"available": True, "macs": macs}}
         return {"on": not off, "active": not off, "job": {"kind": "", "running": False, "error": "", "msg": ""}, "url": "http://192.168.1.10/ca",
                 "roots": [{"name": "Pi-hole Plus Home 7C2A", "fingerprint": "4B:1E:90:C7:22:5D:A8:3F", "until": now + 7290 * 86400, "for": ""}],
-                "lang": "auto", "warn": "", "page": {"live": None, "draft": None, "ask": True}, "youtube": macs, "devices": {
+                "lang": "auto", "warn": "", "page": page, "youtube": macs, "devices": {
                     "02:00:00:00:00:03": {"os": "Windows", "ok": True, "blocked": True, "checked": now - 1800},
                     "02:00:00:00:00:02": {"os": "iPhone", "downloaded": now - 600, "ok": False, "blocked": False, "checked": now - 500}}}
     if ep == "wa_enable":
@@ -313,6 +321,13 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path != "/admin/plus/api":
+            return self.send_error(404)
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.send_json(plus_api(urllib.parse.parse_qs(u.query).get("ep", [""])[0], body))
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
@@ -323,6 +338,16 @@ class Handler(SimpleHTTPRequestHandler):
                  "/admin/settings/system": "settings-system", "/admin/login": "login"}
         if p in pages:
             return self.send_page(pages[p], qs)
+        if p == "/__pp/preview" and CERTS.get("draft" if "draft" in qs else "live"):  # the real server also connects the buttons
+            lang = qs.get("lang", ["he"])[0]
+            raw = CERTS["draft" if "draft" in qs else "live"].replace("{{domain}}", "example.com").replace("{{lang}}", lang).replace("{{dir}}", "rtl" if lang == "he" else "ltr").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            return self.wfile.write(raw)
+        if p in ("/__pp/pi.png", "/__pp/reason"):
+            p = "/admin/img/logo.svg"
         if p == "/admin/plus/api":
             body = json.loads(qs.get("d", ["{}"])[0] or "{}")
             return self.send_json(plus_api(qs.get("ep", [""])[0], body))

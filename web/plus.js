@@ -1924,8 +1924,9 @@
       const d = p.draft, shown = d || p.live;
       const info = (x) => `<bdi>${esc(x.name)}</bdi> · ${fmtBytes(x.size)}`;
       box.innerHTML = `<h5>${T("עיצוב דף החסימה", "Block page design")}</h5>
-        <div class="pp-maint-row"><div><b>${p.live ? T("דף שהעלית", "Your own page") : T("הדף הרגיל", "The built-in page")}</b><span class="pp-muted pp-small">${p.live ? info(p.live) : T("אפשר להחליף אותו בקובץ HTML משלך", "You can replace it with an HTML file of your own")}</span></div>
+        <div class="pp-maint-row"><div><b>${p.live ? T("דף מותאם", "Custom page") : T("הדף הרגיל", "The built-in page")}</b><span class="pp-muted pp-small">${p.live ? info(p.live) : T("אפשר להחליף אותו בקובץ HTML משלך", "You can replace it with an HTML file of your own")}</span></div>
           <span class="pp-row" style="margin:0"><label class="pp-btn ${d ? "pp-btn-ghost" : "pp-btn-primary"} pp-btn-sm pp-file"><input type="file" accept=".html,.htm,text/html" data-file>${T("העלה HTML", "Upload HTML")}</label>${p.live ? `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-default>${T("חזור לרגיל", "Use built-in")}</button>` : ""}</span></div>
+        ${d ? "" : `<div class="pp-maint-row"><div><b>${T("עיצוב מוכן: חור שחור", "Ready design: Black hole")}</b><span class="pp-muted pp-small">${T("שם האתר נשאב לתוך חור שחור. בעברית ובאנגלית, לטלפון ולמחשב", "The site's name is pulled into a black hole. In Hebrew and English, for phones and computers")}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm" data-ready>${T("הצג", "Preview")}</button></div>`}
         ${d ? `<p class="pp-small"><b>${T("תצוגה מקדימה, עוד לא פעיל:", "Preview, not in use yet:")}</b> ${info(d)}</p>` : ""}
         ${shown && shown.missing.length ? `<p class="pp-small pp-warn-txt"><i class="fa-solid fa-triangle-exclamation"></i> ${T("הדף מפנה לקבצים שלא הועלו, והם לא יופיעו:", "The page refers to files that were not uploaded and will not show:")} <bdi>${esc(shown.missing.join(", "))}</bdi>. ${T("שלב אותם בתוך ה-HTML, או השתמש בכתובת מלאה.", "Put them inside the HTML, or use a full address.")}</p>` : ""}
         <iframe class="pp-page-view" title="${T("תצוגה מקדימה של דף החסימה", "Preview of the block page")}" sandbox="allow-scripts" loading="lazy" src="/__pp/preview?${d ? "draft=1&" : ""}lang=${HE ? "he" : "en"}&t=${shown ? shown.at : 0}${p.ask ? "a" : ""}"></iframe>
@@ -1941,14 +1942,20 @@
         const f = e.target.files[0]; e.target.value = "";
         if (!f) return;
         if (f.size > 3 * 1048576) return toast(T("הקובץ גדול מ-3MB. הקטן את התמונות שבתוכו.", "The file is larger than 3 MB. Make the pictures in it smaller."), "err");
-        try { const r = await apiOnce("blockpage_upload", { name: f.name, html: await pageText(f) }, true); if (last) last.page = r.page; drawPage(box, r.page); box.scrollIntoView({ block: "start", behavior: "smooth" }); }
+        try { await put(f.name, await pageText(f)); }
         catch (er) { toast(er.message, "err"); }
       });
+      const put = async (name, html) => { const r = await apiOnce("blockpage_upload", { name, html }, true); if (last) last.page = r.page; drawPage(box, r.page); box.scrollIntoView({ block: "start", behavior: "smooth" }); };
       const on = (q, fn) => { const b = box.querySelector(q); if (b) b.addEventListener(q === "[data-ask]" ? "change" : "click", fn); };
+      on("[data-ready]", async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try { const r = await fetch(`${WEBHOME}plus/block-black-hole.html`); if (!r.ok) throw new Error(T("העיצוב לא נטען, נסה שוב", "The design did not load, try again")); await put("black-hole.html", await r.text()); }
+        catch (er) { b.disabled = false; toast(er.message, "err"); }
+      });
       on("[data-use]", () => set({ do: "use" }, T("הדף פעיל", "The page is in use")));
       on("[data-drop]", () => set({ do: "drop" }));
       on("[data-ask]", (e) => set({ do: "ask", on: e.target.checked }));
-      on("[data-default]", async () => { if (await confirmBox(T("לחזור לדף הרגיל?", "Go back to the built-in page?"), T("הדף שהעלית יימחק מהשרת.", "The page you uploaded is deleted from the server."), T("חזור לרגיל", "Use built-in"), true)) set({ do: "default" }); });
+      on("[data-default]", async () => { if (await confirmBox(T("לחזור לדף הרגיל?", "Go back to the built-in page?"), T("הדף המותאם יימחק מהשרת.", "The custom page is deleted from the server."), T("חזור לרגיל", "Use built-in"), true)) set({ do: "default" }); });
     }
     function certState(d) {
       if (!d) return ["", "fa-circle-question", T("עוד לא נבדק", "Not checked yet")];
