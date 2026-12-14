@@ -803,6 +803,10 @@ html.pp-he .pp-rl-meta { text-align: right; }
 .pp-upd-notes { margin: 6px 0 0; padding-inline-start: 18px; font-size: 12.5px; color: var(--pp-text-2); line-height: 1.5; }
 .pp-upd-notes { padding-inline: 18px; }
 .pp-upd-notes li { overflow-wrap: anywhere; text-align: start; }
+.pp-chip-btn { border: 0; cursor: pointer; font-family: inherit; }
+.pp-chip-btn:hover i, .pp-chip-btn:focus-visible i { color: #f87171; }
+.pp-sites details { margin: 6px 4px 14px; } .pp-sites summary { cursor: pointer; padding: 6px 0; } .pp-sites summary::before { content: "+"; display: inline-block; width: 16px; font-weight: 700; color: var(--pp-muted); } .pp-sites details[open] summary::before { content: "−"; }
+.pp-sites form { margin-bottom: 12px; } .pp-sites label .pp-muted { font-weight: 400; }
 .pp-cmd { display: block; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--pp-bg-2); font-size: 12px; overflow-wrap: anywhere; user-select: all; }
 .pp-upd-offer { border-color: rgba(34, 197, 94, .45) !important; }
 .pp-upd-offer > i { color: var(--pp-good) !important; }

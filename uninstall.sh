@@ -15,6 +15,11 @@ if [ -s /etc/pihole-plus/state.json ] && running pihole-plus; then
     curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "Content-Type: application/json" \
       -d "{\"action\":\"unblock_device\",\"ip\":\"$ip\"}" http://127.0.0.1:8095/action >/dev/null || true
   done
+  # sites whose ads are left alone: take their rules and the temporary group out of Pi-hole
+  for site in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("sites",{})))'); do
+    curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "X-Orig-Method: POST" -H "Content-Type: application/json" \
+      -d "{\"domain\":\"$site\"}" http://127.0.0.1:8095/site_remove >/dev/null || true
+  done
   # devices whose YouTube goes through the ad remover: send them back to YouTube itself
   for mac in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("youtube_web",[])))'); do
     curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "X-Orig-Method: POST" -H "Content-Type: application/json" \

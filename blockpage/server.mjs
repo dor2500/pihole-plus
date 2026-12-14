@@ -882,6 +882,11 @@ async function plusApi(req, res) {
   const sid = (String(req.headers.cookie || '').match(/(?:^|;\s*)sid=([^;]+)/) || [])[1];
   let csrf = null;
   try { csrf = sid ? await sessionCsrf(decodeURIComponent(sid)) : null; } catch { return sendJson(res, 200, { error: 'service unavailable' }); }
+  // a Pi-hole without a password has no sessions; a page of another site can't send the header
+  if (!csrf && req.headers['x-csrf-token']) {
+    const s = await ftlJson('/api/auth', {}).then((j) => j.session, () => null);
+    if (s && s.valid && !s.sid) csrf = req.headers['x-csrf-token'];
+  }
   if (!csrf) { res.writeHead(302, { Location: '/admin/login' }); res.end(); return; }
   if (req.headers['x-csrf-token'] !== csrf) return sendJson(res, 200, { error: 'csrf' });
   const ep = u.searchParams.get('ep') || '';

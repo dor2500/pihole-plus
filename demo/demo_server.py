@@ -187,6 +187,17 @@ def plus_api(ep, body):
                  ("Enough blocklists", "יש רשימות חסימה מספיקות", 10, True, ""), ("No reboot pending", "אין הפעלה מחדש ממתינה", 5, True, "")]
         out = [{"pts": p, "got": p if ok else 0, "ok": ok, "label": h if he else e, "tip": tip} for e, h, p, ok, tip in items]
         return {"score": round(sum(i["got"] for i in out) / sum(i["pts"] for i in out) * 100), "items": out}
+    if ep in ("sites", "site_add", "site_remove"):
+        sites = CERTS.setdefault("sites", {"mako.co.il": ["ads.kway.co.il", "doubleclick.net", "googlesyndication.com", "permutive.com", "taboola.com", "valuad.cloud"]})
+        if ep == "site_add":
+            sites[body["site"]] = ["doubleclick.net"]
+        elif ep == "site_remove":
+            if body.get("network"):
+                sites[body["domain"]].remove(body["network"])
+            else:
+                sites.pop(body["domain"])
+        return {"added": body.get("site"), "reached": True, "sites": [{"domain": d, "mode": "visit", "networks": n, "added": now, "visited": now,
+                "open": (["מחשב נייד"] if he else ["Laptop"]) if d == "mako.co.il" else []} for d, n in sites.items()]}
     if ep.startswith("filters"):
         on = CERTS.setdefault("filters", set())
         if ep == "filters_set":
@@ -287,7 +298,7 @@ class Handler(SimpleHTTPRequestHandler):
         after = "<style>.pp-sheet,.pp-overlay,.pp-toast{transition:none!important;animation:none!important}</style>"
         if qs.get("open"):
             after += "<script>addEventListener('load',()=>setTimeout(()=>{location.hash='';var P=window.PiholePlus;var t=%s;" \
-                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,youtube:P.openYouTube,filters:P.openFilters,certs:P.openCerts,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
+                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,youtube:P.openYouTube,filters:P.openFilters,sites:P.openSites,certs:P.openCerts,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
                      "var q=%s;if(q&&t==='ai')setTimeout(()=>{var a=document.querySelector('.pp-chat textarea');a.value=q;" \
                      "a.form.requestSubmit();},400);},300));</script>" % (
                          json.dumps(qs["open"][0]), json.dumps(qs.get("domain", ["ads.example-tv.com"])[0]), json.dumps(qs.get("ask", [""])[0]))

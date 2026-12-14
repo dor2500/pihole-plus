@@ -7,7 +7,9 @@
 local function fail(msg) mg.write('{"error":"' .. msg .. '"}') end
 local h = mg.request_info.http_headers or {}
 local sent = h["X-CSRF-TOKEN"] or h["X-Csrf-Token"] or h["x-csrf-token"]
-if not sent or sent ~= mg.request_info.csrf_token then return fail("csrf") end
+-- (a Pi-hole without a password has no token; a page of another site still can't send this header)
+local token = mg.request_info.csrf_token or ""
+if not sent or (token ~= "" and sent ~= token) then return fail("csrf") end
 local qs = mg.request_info.query_string or ""
 local ep = qs:match("^ep=([a-z_]+)") or qs:match("&ep=([a-z_]+)")
 if not ep then return fail("bad endpoint") end

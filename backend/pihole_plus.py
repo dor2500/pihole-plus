@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -3805,6 +3805,11 @@ FILTERS = {
     "ads": {"he": "פרסומות ומעקב", "en": "Ads and trackers", "list": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
             "probe": ["doubleclick.net", "googleads.g.doubleclick.net", "pagead2.googlesyndication.com", "app-measurement.com", "ib.adnxs.com", "cdn.taboola.com"],
             "rules": [r"(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|app-measurement\.com|samba\.tv|adnxs\.com|adsrvr\.org|taboola\.com|outbrain\.com)$"]},
+    "extra": {"he": "פרסומות ומעקב שהרשימות הרגילות מפספסות", "en": "Ads and trackers that ordinary lists miss", "list": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+              "he_sub": "רשתות פרסום באפליקציות, חלונות קופצים, אתרי התחזות ודיווחי שימוש של מכשירים",
+              "en_sub": "Ad networks in apps, pop-ups, fake sites and usage reports sent by devices",
+              "probe": ["smartadserver.com", "ep1.adtrafficquality.google", "vungle.com", "creativecdn.com", "scalibur.io", "rayjump.com", "permutive.com", "mc.yandex.ru"],
+              "rules": []},
     "tv": {"he": "פרסומות של יצרניות הטלוויזיות", "en": "Ads by TV makers", "list": "",
            "probe": ["us.ad.lgsmartad.com", "us.info.lgsmartad.com", "lgads.tv", "config.samsungads.com", "ads.samsung.com", "samsungacr.com"],
            "rules": [r"(^|\.)lgsmartad\.com$", r"(^|\.)rdx2\.(nextlgsdp|lgtvsdp)\.com$",
@@ -3816,6 +3821,13 @@ FILTERS = {
     "gambling": {"he": "הימורים", "en": "Gambling", "list": "https://blocklistproject.github.io/Lists/gambling.txt",
                  "probe": ["bet365.com", "888casino.com", "pokerstars.com", "williamhill.com", "betfair.com", "1xbet.com", "stake.com"],
                  "rules": [r"(^|\.)(bet365|888casino|888poker|888sport|pokerstars|williamhill|betfair|1xbet|stake|unibet|bwin|betway|ladbrokes|paddypower|draftkings|fanduel|partypoker|casumo|leovegas)\.[a-z]{2,}(\.[a-z]{2})?$"]},
+    "bypass": {"he": "עקיפת החסימה (DNS מוצפן)", "en": "Getting around the blocking (encrypted DNS)", "list": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt",
+               "he_sub": "אפליקציות ודפדפנים ששואלים שרת DNS אחר במקום את Pi-hole",
+               "en_sub": "Apps and browsers that ask another DNS server instead of Pi-hole",
+               "he_note": "טלפון שהוגדר בו DNS פרטי של ספק אחר יישאר בלי אינטרנט עד שההגדרה תבוטל.",
+               "en_note": "A phone set to another company's private DNS has no internet until that setting is turned off.",
+               "probe": ["dns.google", "cloudflare-dns.com", "chrome.cloudflare-dns.com", "dns.quad9.net", "doh.opendns.com", "dns.nextdns.io", "dns.adguard-dns.com"],
+               "rules": []},
 }
 FILTER_COMMENT = "Pi-hole Plus: "
 _filters_lock = threading.Lock()
@@ -3873,7 +3885,8 @@ def filters_status(body=None):
         cats = []
         for c, f in FILTERS.items():
             hit = [bool(deny & mine) and not allow & mine for allow, deny, _ in found[c]]
-            cats.append({"id": c, "label": L(f["he"], f["en"]), "blocked": sum(hit), "total": len(hit), "undo": f"{c}:{target}" in ours,
+            cats.append({"id": c, "label": L(f["he"], f["en"]), "sub": L(f.get("he_sub", ""), f.get("en_sub", "")), "note": L(f.get("he_note", ""), f.get("en_note", "")),
+                         "blocked": sum(hit), "total": len(hit), "undo": f"{c}:{target}" in ours,
                          "exception": any(allow & mine for allow, _, _ in found[c])})
         out.append({"target": target, "names": [groups[g]["name"] for g in gs], "default": gs == (0,), "devices": p["devices"], "cats": cats})
     out.sort(key=lambda x: (not x["default"], -len(x["devices"])))
@@ -3956,7 +3969,299 @@ def filters_set(body):
     return filters_status()
 
 
+# --------------------------------------------------------------------------- sites whose ads are left alone
+# "Don't block ads on this site." DNS can't see which page asked for an address, and the ad networks a site uses also serve
+# thousands of others, so allowing them outright would bring the ads back everywhere. Instead: the site's own addresses are
+# always allowed, and the networks it uses open only for the device that is visiting it, while it is visiting.
+SITE_GROUP = "pihole-plus-sites"
+SITE_COMMENT = "Pi-hole Plus: site exception"
+SITE_WINDOW = 15 * 60   # networks stay open this long after the device last asked for the site
+SITE_LEARN = 12         # seconds after a request to the site in which other blocked requests are taken to belong to it
+SITE_MAX = 200
+GOOGLE_ADS = ("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adtrafficquality.google", "googletagservices.com",
+              "2mdn.net", "adservice.google.com", "google-analytics.com", "googletagmanager.com", "imasdk.googleapis.com")
+NEVER_OPEN = {"phishing", "scam", "ransomware", "malware", "crypto", "porn", "gambling", "drugs"}
+_sites_lock = threading.RLock()
+_site_open = {}  # address of a device -> {"until", "sites"}
+
+
+def site_of(host):
+    """news.mako.co.il -> mako.co.il"""
+    p = host.split(".")
+    n = 3 if len(p) > 2 and len(p[-1]) == 2 and p[-2] in ("co", "com", "org", "net", "gov", "ac", "muni", "k12", "edu", "or", "ne", "go") else 2
+    return ".".join(p[-n:])
+
+
+def _site_rx(d):
+    return r"(\.|^)" + re.escape(d) + "$"
+
+
+def _under(host, domains):
+    p = host.split(".")
+    return next((d for d in (".".join(p[i:]) for i in range(len(p) - 1)) if d in domains), None)
+
+
+def _site_candidate(host):
+    """What to open for a blocked address a site uses: the whole network if all of it is blocked, else only the address.
+    "" = not blocked or not ours to open (dangerous, adult or gambling, or blocked by a rule someone wrote)."""
+    host = host.lower().rstrip(".")
+    if not DOMAIN_RE.match(host) or "." not in host:
+        return ""
+
+    def blocked(d):
+        res = ftl.call("GET", f"/search/{q(d)}?partial=false&N=100&debug=false").get("search", {})
+        lists = [g for g in res.get("gravity", []) if g.get("enabled") and g.get("type") != "allow"]
+        rules = [r for r in res.get("domains", []) if r.get("enabled") and r.get("type") == "deny" and not (r.get("comment") or "").startswith("pihole-plus")]
+        danger = any(categorize(f"{g.get('address') or ''} {g.get('comment') or ''}")["key"] in NEVER_OPEN for g in lists)
+        return bool(lists or rules), danger or any(not (r.get("comment") or "").startswith(FILTER_COMMENT) for r in rules)
+    hit, no = blocked(host)
+    if not hit or no:
+        return ""
+    top = site_of(host)
+    if top != host:
+        hit, no = blocked(top)
+        if hit and not no:
+            return top
+    return host
+
+
+def _site_scan(site):
+    """Addresses named in the site's front page and two of its inner pages."""
+    hosts, inner = set(), []
+
+    def page(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0 Safari/537.36",
+                                                   "Accept": "text/html,*/*;q=0.5", "Accept-Language": "he,en;q=0.7"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.read(3_000_000).decode("utf-8", "ignore"), r.geturl()
+    for start in (f"https://www.{site}/", f"https://{site}/"):
+        try:
+            text, url = page(start)
+        except Exception:
+            continue
+        hosts |= set(re.findall(r"//([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)", text.replace("\\/", "/")))
+        links = {urllib.parse.urljoin(url, h) for h in re.findall(r'href=["\']([^"\'#]+)', text)}
+        inner = sorted((u for u in links if u.startswith("http") and site_of(urllib.parse.urlsplit(u).hostname or "") == site
+                        and not re.search(r"\.(css|js|png|jpe?g|svg|ico|xml|json|woff2?)(\?|$)", u)), key=len, reverse=True)[:2]
+        break
+    for u in inner:
+        try:
+            hosts |= set(re.findall(r"//([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)", page(u)[0].replace("\\/", "/")))
+        except Exception:
+            pass
+    return {h.lower() for h in hosts}
+
+
+def _sites():
+    return load_state().get("sites", {})
+
+
+def _site_group(create=True):
+    gid = next((g["id"] for g in all_groups() if g["name"] == SITE_GROUP), None)
+    if gid is None and create:
+        gid = ftl.call("POST", "/groups", {"name": SITE_GROUP, "enabled": True, "comment": "Managed by Pi-hole Plus: devices visiting a site whose ads are left alone"})["groups"][0]["id"]
+    return gid
+
+
+def _sites_apply():
+    """Makes Pi-hole's allow rules match the saved sites."""
+    with _sites_lock:
+        sites = _sites()
+        gid = _site_group(create=bool(sites))
+        normal = sorted(normal_group_ids())
+        want = {}
+        for site, s in sites.items():
+            want[_site_rx(site)] = set(normal)
+            for n in s["networks"]:
+                want.setdefault(_site_rx(n), set()).update(normal + [gid] if s["mode"] == "always" else [gid])
+        have = {d["domain"]: d for d in ftl.call("GET", "/domains/allow/regex").get("domains", [])}
+        new = {}
+        for rx, gs in want.items():
+            d = have.get(rx)
+            if d is None:
+                new.setdefault(tuple(sorted(gs)), []).append(rx)
+            elif (d.get("comment") or "") == SITE_COMMENT and set(d["groups"]) != gs:
+                ftl.call("PUT", "/domains/allow/regex/" + q(rx), {"comment": SITE_COMMENT, "groups": sorted(gs), "enabled": True})
+        for gs, rxs in new.items():
+            ftl.call("POST", "/domains/allow/regex", {"domain": rxs, "comment": SITE_COMMENT, "groups": list(gs), "enabled": True})
+        for rx, d in have.items():
+            if (d.get("comment") or "") == SITE_COMMENT and rx not in want:
+                ftl.call("DELETE", "/domains/allow/regex/" + q(rx))
+        if not sites and gid is not None:
+            _site_close_all(gid)
+            ftl.call("DELETE", "/groups/" + q(SITE_GROUP))
+
+
+def _site_learn(site, hosts):
+    """Adds the blocked ones among these addresses to the site. Returns what was added."""
+    s = _sites().get(site)
+    if not s:
+        return []
+    known = set(s["networks"]) | {site}
+    add = []
+    for h in sorted(set(hosts)):
+        if len(known) > SITE_MAX:
+            break
+        if _under(h, known) or _under(h, s.get("ignored", [])):
+            continue
+        c = _site_candidate(h)
+        if c and c not in known and c not in s.get("ignored", []):
+            known.add(c)
+            add.append(c)
+    if add:
+        with state_lock:
+            st = load_state()
+            if site in st.get("sites", {}):
+                st["sites"][site]["networks"] = sorted(set(st["sites"][site]["networks"]) | set(add))
+                save_state(st)
+        _sites_apply()
+    return add
+
+
+def _site_open_for(ip, until, site):
+    """Puts a visiting device in the group that may reach the ad networks, on top of the groups it has. Returns its addresses."""
+    with state_lock:
+        st = load_state()
+        dev = next((d for d in devices()["devices"] if ip in d["ips"]), None) or {"ips": [ip], "mac": ""}
+        clients = ftl.call("GET", "/clients").get("clients", [])
+        gid = _site_group()
+        blocked = next((g["id"] for g in all_groups() if g["name"] == BLOCK_GROUP), None)
+        groups = _client_groups(dict(dev, ips=[ip]), clients)
+        if blocked in groups:
+            return dev["ips"]
+        if gid not in groups:
+            own = next((c for c in clients if str(c["client"]).lower() == ip.lower()), None)
+            mac = (dev.get("mac") or "").lower()
+            if not own and MAC_RE.match(mac):  # one entry for all the device's addresses
+                own = next((c for c in clients if str(c["client"]).lower() == mac), None)
+            if own:
+                ftl.call("PUT", "/clients/" + q(own["client"]), {"groups": sorted(set(own["groups"]) | {gid}), "comment": own.get("comment") or ""})
+            else:
+                subnet = any("/" in str(c["client"]) for c in clients)  # these beat an entry by MAC
+                ftl.call("POST", "/clients", {"client": mac if MAC_RE.match(mac) and not subnet else ip, "groups": sorted(set(groups) | {gid}), "comment": SITE_COMMENT})
+        for a in set(dev["ips"]) | {ip}:
+            _site_open[a] = {"until": until, "name": dev.get("name") or dev.get("vendor") or ip, "site": site}
+        if site in st.get("sites", {}):
+            st["sites"][site]["visited"] = int(time.time())
+            save_state(st)
+    return dev["ips"]
+
+
+def _site_close_all(gid, keep=()):
+    """Takes devices whose visit ended out of the group; entries made only for a visit are deleted."""
+    with state_lock:
+        for c in ftl.call("GET", "/clients").get("clients", []):
+            if gid not in (c.get("groups") or []) or str(c["client"]).lower() in keep:
+                continue
+            if (c.get("comment") or "") == SITE_COMMENT:
+                ftl.call("DELETE", "/clients/" + q(c["client"]))
+            else:
+                ftl.call("PUT", "/clients/" + q(c["client"]), {"groups": [g for g in c["groups"] if g != gid] or [0], "comment": c.get("comment") or ""})
+
+
+def sites_loop():
+    cursor, swept, recent, visits = time.time(), 0, {}, {}
+    same = {}  # a device asks from several addresses (IPv4 and IPv6)
+    while True:
+        pause = 0.5
+        try:
+            sites = _sites()
+            now = time.time()
+            if not sites:
+                cursor = now
+                time.sleep(3)
+                continue
+            rows = ftl.call("GET", f"/queries?from={cursor - 1:.3f}&length=1000").get("queries", [])
+            pause = min(5, max(0.5, (time.time() - now) * 15))  # at most a few percent of a slow machine
+            fresh = sorted((r for r in rows if r["time"] > cursor), key=lambda r: r["time"])
+            for r in fresh:
+                cursor = max(cursor, r["time"])
+                ip, d = (r.get("client") or {}).get("ip") or "", (r.get("domain") or "").lower()
+                if ip in ("127.0.0.1", "::1", "") or ip in own_ips():
+                    continue
+                site = _under(d, sites)
+                if site:
+                    visits[same.get(ip, ip)] = (site, r["time"])
+                    if sites[site]["mode"] == "visit" and _site_open.get(ip, {}).get("until", 0) < now + SITE_WINDOW - 60:
+                        for a in _site_open_for(ip, now + SITE_WINDOW, site):
+                            same[a] = same.get(ip, ip)
+                elif r.get("status") in BLOCKED_STATUSES:
+                    v = visits.get(same.get(ip, ip))
+                    key = (same.get(ip, ip), d)
+                    # what the device also asks for when it is not on the site (an app in the background) is not the site's
+                    if v and r["time"] - v[1] <= SITE_LEARN and now - recent.get(key, 0) > 1800:
+                        added = _site_learn(v[0], [d])
+                        if added:
+                            log("site exception", v[0], "also uses", ", ".join(added))
+                    elif not v or r["time"] - v[1] > SITE_WINDOW:
+                        recent[key] = now
+            if now - swept > 30:
+                swept = now
+                for a in [a for a, o in _site_open.items() if o["until"] <= now]:
+                    _site_open.pop(a)
+                for k in [k for k, t in recent.items() if now - t > 1800]:
+                    recent.pop(k)
+                gid = _site_group(create=False)
+                if gid is not None:
+                    by_mac = {str(d.get("mac") or "").lower() for d in devices()["devices"] if any(a in _site_open for a in d["ips"])}
+                    _site_close_all(gid, keep={a.lower() for a in _site_open} | by_mac)
+        except Exception as e:
+            log("site exceptions loop:", e)
+            pause = 10
+        time.sleep(pause)
+
+
+def sites_status(body=None):
+    now = time.time()
+    return {"sites": [{"domain": d, "mode": s["mode"], "networks": s["networks"], "added": s.get("added", 0), "visited": s.get("visited", 0),
+                       "open": sorted({o["name"] for o in _site_open.values() if o["site"] == d and o["until"] > now})}
+                      for d, s in sorted(_sites().items())]}
+
+
+def site_add(body):
+    raw = str(body.get("site") or "").strip().lower()
+    host = urllib.parse.urlsplit(raw if "://" in raw else "http://" + raw).hostname or ""
+    if not DOMAIN_RE.match(host) or "." not in host or re.fullmatch(r"[0-9.]+", host):
+        raise ApiError(L("כתוב כתובת של אתר, למשל mako.co.il", "Type a site's address, for example mako.co.il"))
+    site, mode = site_of(host), "always" if body.get("mode") == "always" else "visit"
+    with state_lock:
+        st = load_state()
+        s = st.setdefault("sites", {}).setdefault(site, {"networks": [], "ignored": [], "added": int(time.time())})
+        s["mode"] = mode
+        save_state(st)
+    _sites_apply()
+    hosts = _site_scan(site)
+    if any(_under(h, GOOGLE_ADS) for h in hosts):
+        hosts |= set(GOOGLE_ADS)
+    _site_learn(site, hosts)
+    af_log(f"הפרסומות באתר {site} לא נחסמות", f"Ads on {site} are no longer blocked", kind="action")
+    return dict(sites_status(), added=site, reached=bool(hosts))
+
+
+def site_remove(body):
+    """Forgets a site, or one network of it (which is then not learned again)."""
+    site, net = str(body.get("domain") or ""), str(body.get("network") or "")
+    with state_lock:
+        st = load_state()
+        s = st.get("sites", {}).get(site)
+        if not s:
+            raise ApiError(L("האתר לא נמצא", "Site not found"))
+        if net:
+            s["networks"] = [n for n in s["networks"] if n != net]
+            s["ignored"] = sorted(set(s.get("ignored", [])) | {net})
+        else:
+            st["sites"].pop(site)
+            for a in [a for a, o in _site_open.items() if o["site"] == site]:
+                _site_open.pop(a)
+        save_state(st)
+    _sites_apply()
+    if not net:
+        af_log(f"הפרסומות באתר {site} נחסמות שוב", f"Ads on {site} are blocked again", kind="action")
+    return sites_status()
+
+
 READ_ONLY = {
+    "sites": sites_status,
     "filters": filters_status,
     "ping": lambda b: {"ok": True, "version": VERSION},
     "health": lambda b: health(),
@@ -3989,6 +4294,8 @@ READ_ONLY = {
 }
 MUTATING = {
     "filters_set": filters_set,
+    "site_add": site_add,
+    "site_remove": site_remove,
     "ai_chat": lambda b: ai_chat(b.get("messages") or []),
     "ai_insight_refresh": lambda b: ai_insight(True),
     "ai_config_set": ai_config_set,
@@ -4182,6 +4489,7 @@ def main():
     threading.Thread(target=dns_handout_loop, daemon=True).start()
     threading.Thread(target=notify_loop, daemon=True).start()
     threading.Thread(target=temp_allow_loop, daemon=True).start()
+    threading.Thread(target=sites_loop, daemon=True).start()
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

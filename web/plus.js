@@ -33,7 +33,7 @@
     if (data !== undefined) url += "&m=p&d=" + encodeURIComponent(JSON.stringify(data));
     url += "&a=1&_=" + Date.now();
     let r;
-    try { r = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() } }); }
+    try { r = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() || "none" } }); }
     catch (e) { throw offline(T("אין חיבור לשרת", "No connection to the server")); }
     if (r.redirected && /login/.test(r.url)) throw new Error(T("צריך להתחבר מחדש", "Please log in again"));
     const txt = await r.text();
@@ -316,6 +316,7 @@
     { id: "check", icon: "fa-magnifying-glass-chart", he: "למה האתר חסום?", en: "Why is it blocked?", open: () => openCheck() },
     { id: "devices", icon: "fa-mobile-screen-button", he: "מכשירים בבית", en: "Home devices", open: openDevices },
     { id: "filters", icon: "fa-shield-halved", he: "בדיקת חסימה", en: "Blocking check", open: openFilters },
+    { id: "sites", icon: "fa-handshake", he: "אתרים עם פרסומות", en: "Sites with ads", open: () => openSites() },
     { id: "youtube", icon: "fa-tv", he: "יוטיוב בלי פרסומות", en: "YouTube without ads", open: openYouTube },
     { id: "certs", icon: "fa-certificate", he: "תעודות ומסך חסימה", en: "Certificates & block page", open: openCerts },
     { id: "health", icon: "fa-heart-pulse", he: "בריאות השרת", en: "Server health", open: openHealth },
@@ -1156,6 +1157,7 @@
         h += '<div class="pp-row-end pp-gap">';
         if (r.verdict === "blocked" || r.verdict === "blocked_some") h += `<button class="pp-btn pp-btn-primary" data-tmp="10"><i class="fa-solid fa-clock"></i> ${T("פתח ל-10 דק'", "Allow for 10 min")}</button><button class="pp-btn pp-btn-ghost" data-tmp="60"><i class="fa-solid fa-clock"></i> ${T("לשעה", "For 1 hour")}</button><button class="pp-btn pp-btn-ghost" data-do="allow"><i class="fa-solid fa-unlock"></i> ${T("פתח לתמיד", "Allow for good")}</button>`;
         if (r.verdict === "clean" || r.verdict === "allowed") h += `<button class="pp-btn pp-btn-danger" data-do="deny"><i class="fa-solid fa-ban"></i> ${T("חסום את האתר", "Block site")}</button>`;
+        h += `<button class="pp-btn pp-btn-ghost" data-do="site"><i class="fa-solid fa-handshake"></i> ${T("אל תחסום פרסומות באתר", "Leave this site's ads alone")}</button>`;
         h += `<button class="pp-btn pp-btn-ghost" data-do="ai"><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("שאל את ה-AI", "Ask AI")}</button></div>`;
         res.innerHTML = h;
         res.querySelectorAll("[data-tmp]").forEach((b) => b.addEventListener("click", async () => {
@@ -1168,6 +1170,7 @@
         }));
         res.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", async () => {
           const k = b.dataset.do;
+          if (k === "site") { openSites(r.domain); return; }
           if (k === "ai") { closePanel(); setTimeout(() => { openAI(); const ta = $(".pp-chat textarea"); if (ta) { ta.value = T(`למה האתר ${r.domain} חסום ומה עושים?`, `Why is ${r.domain} blocked?`); ta.focus(); } }, 280); return; }
           const ok = await confirmBox(k === "allow" ? T("לפתוח את האתר?", "Allow this site?") : T("לחסום את האתר?", "Block this site?"), r.domain, k === "allow" ? T("פתח", "Allow") : T("חסום", "Block"), k !== "allow");
           if (!ok) return;
@@ -1613,6 +1616,61 @@
   }
 
   // ------------------------------------------------------------------ YouTube ads
+  // sites whose ads are left alone
+  function openSites(initial) {
+    const c = el(`<div class="pp-settings pp-sites pp-no-tr">
+      <p class="pp-small">${T("באתרים שתוסיף כאן לא ייחסם כלום: לא האתר עצמו ולא רשתות הפרסום שהוא משתמש בהן.", "Nothing is blocked on the sites you add here: neither the site itself nor the ad networks it uses.")}</p>
+      <form class="pp-row"><input class="pp-input" dir="ltr" placeholder="mako.co.il" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(typeof initial === "string" ? initial : "")}" aria-label="${T("כתובת האתר", "Site address")}"><button class="pp-btn pp-btn-primary">${T("הוסף", "Add")}</button></form>
+      <label class="pp-maint-row"><div><b>${T("רק בזמן שגולשים באתר", "Only while visiting the site")}</b><span class="pp-muted pp-small">${T("רשתות הפרסום נפתחות רק למכשיר שנמצא באתר, ונסגרות 15 דקות אחריו. בלי זה הפרסומות שלהן יחזרו בכל האתרים, בכל המכשירים.", "The ad networks open only for the device that is on the site, and close 15 minutes later. Without this their ads come back on every site and every device.")}</span></div>
+        <span class="pp-switch"><input type="checkbox" data-mode checked><span></span></span></label>
+      <p class="pp-err" data-err hidden></p><div data-list><div class="pp-skeleton tall"></div></div></div>`);
+    openPanel("sites", T("אתרים עם פרסומות", "Sites with ads"), "fa-handshake", c);
+    const form = c.querySelector("form"), inp = form.querySelector("input"), btn = form.querySelector("button"), err = c.querySelector("[data-err]"), list = c.querySelector("[data-list]");
+    let timer = 0;
+    const opened = new Set();
+    const fail = (m) => { err.textContent = m || ""; err.hidden = !m; };
+    async function load() { try { render(await api("sites")); } catch (e) { fail(e.message); } }
+    function render(s) {
+      clearTimeout(timer);
+      if (!c.isConnected) return;
+      list.innerHTML = s.sites.length ? "" : `<p class="pp-muted">${T("עוד לא הוספת אתרים.", "No sites yet.")}</p>`;
+      for (const x of s.sites) {
+        const state = x.open.length ? T(`פתוח עכשיו עבור ${x.open.join(", ")}`, `Open now for ${x.open.join(", ")}`) : x.mode === "always" ? T("פתוח תמיד, לכל המכשירים", "Always open, for all devices") : T("נפתח כשנכנסים לאתר", "Opens when the site is visited");
+        const r = el(`<section><div class="pp-maint-row"><div><b dir="ltr">${esc(x.domain)}</b><span class="pp-muted pp-small">${esc(state)}</span></div><button class="pp-btn pp-btn-ghost pp-btn-sm">${T("הסר", "Remove")}</button></div>
+          <details ${opened.has(x.domain) ? "open" : ""}><summary class="pp-small">${x.networks.length ? T(`כתובות פרסום ומעקב שהאתר משתמש בהן (${x.networks.length})`, `Ad and tracking addresses the site uses (${x.networks.length})`) : T("לא נמצאו כתובות חסומות שהאתר משתמש בהן", "No blocked addresses found that the site uses")}</summary>
+          <p class="pp-muted pp-small">${T("הרשימה מתעדכנת לבד כשגולשים באתר. לחיצה על כתובת מחזירה אותה לחסימה.", "The list updates itself while the site is used. Press an address to block it again.")}</p><div class="pp-cat-row"></div></details></section>`);
+        r.querySelector("details").addEventListener("toggle", (e) => { if (e.target.open) opened.add(x.domain); else opened.delete(x.domain); });
+        r.querySelector("button").addEventListener("click", async (e) => {
+          if (!(await confirmBox(T("לחסום שוב פרסומות באתר?", "Block ads on this site again?"), x.domain, T("הסר", "Remove")))) return;
+          e.target.disabled = true;
+          try { render(await api("site_remove", { domain: x.domain })); } catch (er) { toast(er.message, "err"); load(); }
+        });
+        const nets = r.querySelector(".pp-cat-row");
+        for (const n of x.networks) {
+          const b = el(`<button class="pp-cat-chip pp-chip-btn" dir="ltr" aria-label="${T("חסום שוב את", "Block again:")} ${esc(n)}">${esc(n)} <i class="fa-solid fa-xmark"></i></button>`);
+          b.addEventListener("click", async () => { b.disabled = true; try { render(await api("site_remove", { domain: x.domain, network: n })); } catch (er) { toast(er.message, "err"); load(); } });
+          nets.appendChild(b);
+        }
+        list.appendChild(r);
+      }
+      if (s.sites.length) timer = setTimeout(() => { if (c.isConnected && !document.hidden) load(); else timer = setTimeout(load, 6000); }, 6000);
+    }
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault(); fail("");
+      if (!inp.value.trim()) return inp.focus();
+      clearTimeout(timer);
+      btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${T("בודק את האתר…", "Checking the site…")}`;
+      try {
+        const s = await api("site_add", { site: inp.value.trim(), mode: c.querySelector("[data-mode]").checked ? "visit" : "always" });
+        inp.value = ""; render(s);
+        toast(T(`${s.added} נוסף. רענן את האתר בדפדפן.`, `${s.added} added. Refresh the site in your browser.`), "ok");
+        if (!s.reached) fail(T("לא הצלחתי לקרוא את האתר. הכתובות שלו יתווספו לבד כשתגלוש בו.", "The site could not be read. Its addresses are added by themselves when you visit it."));
+      } catch (er) { fail(er.message); load(); }
+      btn.disabled = false; btn.textContent = T("הוסף", "Add");
+    });
+    load();
+  }
+
   // what each group of devices is really protected from
   function openFilters() {
     const c = el(`<div class="pp-settings pp-filters pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div></div>`);
@@ -1622,7 +1680,7 @@
     async function set(p, cat, on, btn) {
       const who = p.default ? T("כל המכשירים הרגילים", "all regular devices") : T(`הקבוצה ${p.names.join(", ")}`, `the group ${p.names.join(", ")}`);
       if (!(await confirmBox(on ? T(`לחסום ${cat.label}?`, `Block ${cat.label.toLowerCase()}?`) : T(`לבטל את החסימה של ${cat.label}?`, `Stop blocking ${cat.label.toLowerCase()}?`),
-        on ? T(`יחול על ${who}. אם אין כבר רשימה מתאימה, תורד רשימה ציבורית. אם אתר או אפליקציה יפסיקו לעבוד, אפשר לבטל כאן בלחיצה.`, `Applies to ${who}. A public list is downloaded if there is no suitable one yet. If a site or an app stops working, you can undo it here.`)
+        on ? T(`יחול על ${who}. אם אין כבר רשימה מתאימה, תורד רשימה ציבורית. אם אתר או אפליקציה יפסיקו לעבוד, אפשר לבטל כאן בלחיצה.`, `Applies to ${who}. A public list is downloaded if there is no suitable one yet. If a site or an app stops working, you can undo it here.`) + (cat.note ? " " + cat.note : "")
           : T(`יחול על ${who}. יוסר רק מה שהמסך הזה הוסיף.`, `Applies to ${who}. Only what this screen added is removed.`), on ? T("חסום", "Block") : T("בטל חסימה", "Stop blocking"), !on))) return;
       btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>`;
       try { render(await api("filters_set", { group: p.target, cat: cat.id, on })); toast(on ? T("נחסם ✓", "Blocked ✓") : T("החסימה בוטלה", "No longer blocked"), "ok"); }
@@ -1639,7 +1697,7 @@
         for (const k of p.cats) {
           const st = k.blocked === k.total ? "good" : k.blocked ? "part" : "open";
           const r = el(`<div class="pp-maint-row"><div><b><i class="fa-solid ${st === "good" ? "fa-circle-check pp-ok" : st === "part" ? "fa-circle-half-stroke pp-warn-txt" : "fa-circle-xmark pp-muted"}"></i> ${esc(k.label)}</b>
-            <span class="pp-muted pp-small">${st === "good" ? T("חסום", "Blocked") : st === "part" ? T(`חסום חלקית: ${k.blocked} מתוך ${k.total} כתובות`, `Partly blocked: ${k.blocked} of ${k.total} addresses`) : T("פתוח", "Open")}${k.exception && st !== "good" ? " · " + T("יש כלל שמתיר חלק מהכתובות", "a rule allows some addresses") : ""}</span></div></div>`);
+            <span class="pp-muted pp-small">${st === "good" ? T("חסום", "Blocked") : st === "part" ? T(`חסום חלקית: ${k.blocked} מתוך ${k.total} כתובות`, `Partly blocked: ${k.blocked} of ${k.total} addresses`) : T("פתוח", "Open")}${k.exception && st !== "good" ? " · " + T("יש כלל שמתיר חלק מהכתובות", "a rule allows some addresses") : ""}</span>${k.sub ? `<span class="pp-muted pp-small">${esc(k.sub)}</span>` : ""}</div></div>`);
           if (p.target != null && (st !== "good" || k.undo)) {
             const on = st !== "good" && !k.undo;
             const b = el(`<button class="pp-btn ${on ? "pp-btn-primary" : "pp-btn-ghost"} pp-btn-sm">${on ? T("חסום", "Block") : T("בטל", "Undo")}</button>`);
@@ -1925,5 +1983,5 @@
     if (c) openCheck(c[1]);
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openFilters, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
+  window.PiholePlus = { openAI, openCheck, openDevices, openHealth, openSettings, openPalette, openFilters, openSites, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();
