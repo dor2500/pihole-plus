@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -2858,6 +2858,44 @@ def ensure_lan_dns(dom):
         log("local DNS record failed:", e)
 
 
+CA_DNS = "ca.pi.hole"
+
+
+def tailscale_ip():
+    if not shutil.which("tailscale"):
+        return ""
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=8).stdout.split()
+        return out[0] if out else ""
+    except Exception:
+        return ""
+
+
+def ensure_ca_dns(on=True):
+    """The certificate page's short name (http://ca.pi.hole): one record per network, home and Tailscale. Pi-hole
+    answers with the address of the network the question came from, so the same name works in both."""
+    hosts = dns_hosts()
+    if hosts is None:
+        return  # can't read the current list: never overwrite it blindly
+    want = [f"{ip} {CA_DNS}" for ip in (lan_ip(), tailscale_ip()) if ip] if on else []
+    new = [h for h in hosts if CA_DNS not in h.split()[1:]] + want
+    if new != hosts:
+        r = subprocess.run(["pihole-FTL", "--config", "dns.hosts", json.dumps(new)], capture_output=True, text=True, timeout=30)
+        log("local DNS:", CA_DNS, " ".join(want) or "removed", "ok" if r.returncode == 0 else r.stderr[-200:])
+
+
+def ca_dns_loop():
+    """Addresses change (a new Tailscale login, a new home address): keep the short name pointing at them."""
+    time.sleep(60)
+    while True:
+        try:
+            if certs_on():
+                ensure_ca_dns()
+        except Exception as e:
+            log("ca name:", e)
+        time.sleep(600)
+
+
 def https_renew_loop():
     """Tailscale certificates last 90 days; tailscale reuses a valid one, so this only restarts FTL on a real renewal."""
     while True:
@@ -3660,6 +3698,9 @@ def certs_status():
     ca = conf.get("dir") or BP_CA
     out["active"] = osys.active(BP_UNIT)
     out["url"] = f"http://{lan_ip() or 'pi.hole'}/ca"
+    hosts = dns_hosts() or []
+    out["name_url"] = f"http://{CA_DNS}" if any(CA_DNS in h.split()[1:] for h in hosts) else ""
+    out["tailscale"] = any(CA_DNS in h.split()[1:] and re.match(r"100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", h) for h in hosts)
     out["lang"] = conf.get("lang") or "auto"
     for f, label in (("ca-cert.pem", ""), ("apple-root.pem", "iPhone / iPad")):
         info = _cert_info(f"{ca}/{f}") if os.path.exists(f"{ca}/{f}") else None
@@ -3751,6 +3792,10 @@ def _certs_stop():
     saved = read_json(BP_CONF, {}).get("saved") or {}
     osys.service("disable", BP_UNIT)
     _ftl_web(saved.get("port") or DEFAULT_PORTS, saved.get("mode") or "NULL")
+    try:
+        ensure_ca_dns(False)
+    except Exception:
+        pass
     if os.path.exists(BP_CONF):
         os.remove(BP_CONF)
     _services_cache["list"] = None
@@ -3835,6 +3880,10 @@ def _certs_start():
             _certs_stop()
         raise
     _services_cache["list"] = None
+    try:
+        ensure_ca_dns()
+    except Exception as e:
+        log("ca name:", e)
     af_log("מסך החסימה ותעודת הבית הופעלו", "The block page and home certificate were turned on", kind="action")
     fw = subprocess.run(["ufw", "status"], capture_output=True, text=True).stdout if shutil.which("ufw") else ""
     if "Status: active" in fw and not re.search(r"^(443|Anywhere\s+ALLOW)", fw, re.M):
@@ -4938,6 +4987,7 @@ def main():
     threading.Thread(target=ratelimit_loop, daemon=True).start()
     threading.Thread(target=plus_update_loop, daemon=True).start()
     threading.Thread(target=https_renew_loop, daemon=True).start()
+    threading.Thread(target=ca_dns_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=dns_handout_loop, daemon=True).start()
     threading.Thread(target=notify_loop, daemon=True).start()

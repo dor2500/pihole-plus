@@ -17,6 +17,8 @@ import { pipeline } from 'node:stream';
 import { Resolver } from 'node:dns';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { Resolver as AsyncResolver } from 'node:dns/promises';
 
 const run = promisify(execFile);
 const CONF = JSON.parse(fs.readFileSync(process.env.PP_BLOCKPAGE_CONF || '/etc/pihole-plus/blockpage.json', 'utf8'));
@@ -69,6 +71,10 @@ try {
 if (SECURE_NAME === 'pi.hole') SECURE_NAME = '';
 const ADMIN_NAMES = new Set(['localhost', 'pi.hole', os.hostname().toLowerCase(), `${os.hostname().toLowerCase()}.local`, ...(CONF.names || []), ...(SECURE_NAME ? [SECURE_NAME] : [])]);
 const isAdmin = (h) => ADMIN_NAMES.has(h) || ownIps.has(h);
+// A short name for the certificate page. Pi-hole answers it with the address of the network the question came from
+// (two records, home and Tailscale), so the same name works at home and over Tailscale.
+const CA_HOST = String(CONF.ca_name || 'ca.pi.hole').toLowerCase();
+const tailnet = (ip) => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || /^fd7a:115c:a1e0:/i.test(ip);
 let secureCtx = null, secureMtime = 0;
 function loadSecure() {
   if (!SECURE_NAME) return;
@@ -176,7 +182,7 @@ function escapeHtml(str) {
 // the language of the pages people see: fixed in the settings, or the browser's
 const pageHe = (req) => {
   const q = ((req.url || '').match(/[?&]lang=(he|en)\b/) || [])[1];
-  if (q && isAdmin(hostOf(req.headers.host))) return q === 'he';
+  if (q && (isAdmin(hostOf(req.headers.host)) || hostOf(req.headers.host) === CA_HOST)) return q === 'he';
   return CONF.lang === 'he' || (CONF.lang !== 'en' && /^\s*(he|iw)\b/i.test(String(req.headers['accept-language'] || '')));
 };
 const ADMIN_URL = SECURE_NAME ? `https://${SECURE_NAME}/admin/` : 'http://pi.hole/admin/';
@@ -645,7 +651,7 @@ function ownPage(host, he, draft) { // '' = none, show the built-in page
 }
 
 // ---- home certificate install page (so the block page shows on https sites instead of a warning) ----
-function renderCaPage(he, lan) {
+function renderCaPage(he, lan, remote, via) {
   const t = (a, b) => (he ? a : b), go = he ? '←' : '→';
   const js = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
   const apple = escapeHtml(APPLE_NAME), ca = escapeHtml(CA_NAME);
@@ -673,17 +679,20 @@ function renderCaPage(he, lan) {
       <li><a class="btn" href="/ca.crt">${t('הורד תעודה', 'Download certificate')}</a></li>
       <li>${t(`הגדרות ${go} אבטחה ופרטיות ${go} הגדרות אבטחה נוספות ${go} <b>התקנה מאחסון</b> ${go} "אישור CA" ${go} בחר את הקובץ שהורד.`, `Settings ${go} Security &amp; privacy ${go} More security settings ${go} <b>Install from device storage</b> ${go} "CA certificate" ${go} pick the downloaded file.`)}</li>
       <li>${t('אם אין את זה: חפש בהגדרות "CA" או "תעודה".', 'Not there? Search the settings for "CA" or "certificate".')}</li></ol></details>
-    <details id="d-win"><summary>Windows</summary><ol>
-      <li>${t(`לחץ על התחל, כתוב <b dir="ltr">cmd</b>, ובחר <b>הפעל כמנהל</b>.`, 'Press Start, type <b>cmd</b> and choose <b>Run as administrator</b>.')}</li>
-      <li>${t('הדבק את השורה הזאת בחלון ולחץ Enter:', 'Paste this line into the window and press Enter:')}
-        <code id="win-cmd" style="display:block;text-align:left;padding:10px;margin:8px 0;overflow-wrap:anywhere;user-select:all">curl.exe -s http://${lan}/ca.crt -o "%TEMP%\\ca.crt" &amp;&amp; certutil.exe -addstore -f Root "%TEMP%\\ca.crt"</code>
+    <details id="d-win"><summary>Windows</summary>
+      <p style="margin:0 0 6px">${t('סקריפט אחד מתקין את התעודה, בודק שהמחשב שואל את השרת ולא DNS חיצוני (כמו 1.1.1.1 או 8.8.8.8, או "DNS מאובטח" בדפדפן), ומתקן מה שצריך.', 'One script installs the certificate, checks that the computer asks this server and not an outside DNS (such as 1.1.1.1 or 8.8.8.8, or "secure DNS" in a browser), and fixes what it finds.')}</p><ol>
+      <li>${t('לחץ על <b dir="ltr">⊞ Win + R</b> (נפתח החלון "הפעלה").', 'Press <b>⊞ Win + R</b> (the Run box opens).')}</li>
+      <li>${t('הדבק את השורה הזאת ולחץ Enter:', 'Paste this line and press Enter:')}
+        <code id="win-cmd" dir="ltr" style="display:block;text-align:left;padding:10px;margin:8px 0;overflow-wrap:anywhere;user-select:all">powershell -ep bypass -c "irm http://${via}/fix.ps1?l=${t('he', 'en')}|iex"</code>
         <button class="btn" id="win-copy" type="button">${t('העתק', 'Copy')}</button></li>
-      <li>${t('כשכתוב <b dir="ltr">completed successfully</b>, סגור את כל חלונות הדפדפן, פתח מחדש וחזור לכאן.', 'When it says <b>completed successfully</b>, close all browser windows, open the browser again and come back here.')}</li></ol>
-      <p style="margin:10px 0 0">${t(`<b>Firefox:</b> יש לו רשימה משלו. <a class="btn" href="/ca.crt">הורד תעודה</a> ואז הגדרות ${go} פרטיות ואבטחה ${go} אישורים ${go} ייבוא.`, `<b>Firefox</b> keeps its own list: <a class="btn" href="/ca.crt">Download certificate</a>, then Settings ${go} Privacy &amp; Security ${go} Certificates ${go} Import.`)}</p></details>
+      <li>${t('Windows ישאל אם לאפשר שינויים: לחץ <b>כן</b>. בסוף נפתח חלון עם מה שנמצא ומה תוקן.', 'Windows asks whether to allow changes: choose <b>Yes</b>. A window then shows what was found and fixed.')}</li>
+      <li>${t('סגור את כל חלונות הדפדפן, פתח מחדש וחזור לכאן.', 'Close every browser window, open it again and come back here.')}</li></ol>
+      <p style="margin:10px 0 0">${t('אפשר להריץ אותו שוב בכל פעם שמשהו מפסיק לעבוד.', 'Run it again any time something stops working.')}</p></details>
     <details id="d-mac"><summary>Mac</summary><ol>
       <li><a class="btn" href="/ca.crt">${t('הורד תעודה', 'Download certificate')}</a> ${t('ופתח אותה (נפתח "גישה למחזיק מפתחות").', 'and open it (Keychain Access opens).')}</li>
       <li>${t('לחיצה כפולה על', 'Double-click')} <b dir="ltr">${ca}</b> ${go} ${t('"אמון" ← "בעת שימוש באישור זה": <b>תמיד לסמוך</b>.', '"Trust" → "When using this certificate": <b>Always Trust</b>.')}</li></ol></details>
     <div class="tip">${t('התעודה נוצרה בשרת הזה והמפתח שלה נשאר בו. מי ששולט בשרת יכול להשתמש בה כדי להתחזות לאתרים במכשיר, לכן התקן רק מרשת שאתה סומך עליה. טביעת אצבע:', 'The certificate was made on this server and its key stays here. Whoever controls the server could use it to impersonate sites on this device, so install it only from a network you trust. Fingerprint:')} <code id="finger">${finger(caCert)}</code></div>
+    <p class="note" style="margin:14px 0 0;font-size:.9rem;opacity:.8">${t('הכתובת של הדף הזה:', 'This page\'s address:')} <b dir="ltr">http://${CA_HOST}</b> ${t('(עובדת בבית וגם דרך Tailscale)', '(works at home and over Tailscale)')}</p>
     <div class="foot"><a href="${ADMIN_URL}">${t('ניהול Pi-hole', 'Manage Pi-hole')}</a> · <a href="?lang=${t('en', 'he')}">${t('English', 'עברית')}</a></div>
   </main>
   <script>
@@ -691,6 +700,7 @@ function renderCaPage(he, lan) {
     ok: t('✅ התעודה מאושרת במכשיר הזה.', '✅ This device trusts the certificate.'),
     no: t('❌ התעודה עדיין לא מאושרת במכשיר הזה. ההוראות למטה.', '❌ This device doesn\'t trust the certificate yet. Instructions below.'),
     noDns: t('⚠️ התעודה מאושרת, אבל אתר חסום לא נפתח דרך השרת. ייתכן שהמכשיר לא משתמש ב-DNS של הבית.', '⚠️ The certificate is trusted, but a blocked site did not open through the server. This device may not be using the home DNS.'),
+    noDnsWin: t('⚠️ התעודה מאושרת, אבל המחשב לא שואל את השרת על שמות אתרים (DNS חיצוני). הסקריפט ל-Windows למטה מתקן את זה.', '⚠️ The certificate is trusted, but this computer doesn\'t ask the server for site names (an outside DNS). The Windows script below fixes that.'),
     other: `${t('<p><b>הדף פתוח בדפדפן אחר.</b> תעודה אפשר להתקין רק דרך Safari. פתח שם את', '<p><b>This is not Safari.</b> Certificates can only be installed from Safari. Open this there:')} <span dir="ltr">http://${lan}/ca</span></p>`,
     got: t('🟡 התעודה הורדה ב-#. נשאר להתקין ולאשר אותה.', '🟡 Downloaded at #. Now install it and turn it on.'),
     none: t('❌ התעודה עוד לא הורדה למכשיר הזה.', '❌ Not downloaded to this device yet.'),
@@ -714,8 +724,10 @@ function renderCaPage(he, lan) {
     };
     const probe = (h) => new Promise((done) => { const i = new Image(); i.onload = () => done(1); i.onerror = () => done(0); setTimeout(() => done(0), 8000); i.src = 'https://' + h + '/ca-ok.gif?' + Date.now(); });
     const check = async () => {
-      const [a, b] = await Promise.all([probe(${js(lan + (HTTPS_PORT === 443 ? '' : `:${HTTPS_PORT}`))}), probe('doubleclick.net')]);
-      if (a && !b) say(S.noDns, '#fbbf24'); else say(a ? S.ok : S.no, a ? '#4ade80' : '#fb7185');
+      // over Tailscale the name (Pi-hole answers it with the Tailscale address) and no blocked-site test: blocked sites point at the home address
+      const remote = ${remote ? 'true' : 'false'};
+      const [a, b] = await Promise.all([probe(${js(remote ? CA_HOST : lan + (HTTPS_PORT === 443 ? '' : `:${HTTPS_PORT}`))}), remote ? 1 : probe('doubleclick.net')]);
+      if (a && !b) say(id === 'd-win' ? S.noDnsWin : S.noDns, '#fbbf24'); else say(a ? S.ok : S.no, a ? '#4ade80' : '#fb7185');
       if (id === 'd-ios') iosSteps(a);
       // over https on the address itself a clicked-through warning would look like trust: don't report that
       if (location.protocol === 'http:' || location.hostname === ${js(SECURE_NAME)}) new Image().src = '/ca-report?a=' + a + '&b=' + b + '&t=' + Date.now();
@@ -730,6 +742,42 @@ function renderCaPage(he, lan) {
   </script>
 </body>
 </html>`;
+}
+
+// ---- the Windows fix-it script (/fix.ps1, run from the certificate page) ----
+// fix-windows.ps1 with this server's details on top: its addresses, what Pi-hole answers for a blocked name, the certificate.
+const FIX_PS1 = readIf(fileURLToPath(new URL('./fix-windows.ps1', import.meta.url)));
+const TEST_NAME = 'doubleclick.net';
+const psq = (v) => `'${String(v).replace(/'/g, "''")}'`, psList = (a) => `@(${[...new Set(a)].map(psq).join(', ')})`;
+async function stableV6() { // IPv6 addresses of this server that don't rotate (a DNS server written into a computer must stay)
+  try {
+    const { stdout } = await run('ip', ['-j', '-6', 'addr', 'show', 'scope', 'global'], { timeout: 5000 });
+    const out = [];
+    for (const i of JSON.parse(stdout)) {
+      if (VIRTUAL.test(i.ifname)) continue;
+      for (const a of i.addr_info || []) if (a.local && !a.temporary && !a.deprecated) out.push(a.local);
+    }
+    return out.sort((x, y) => Number(/^fd/i.test(y)) - Number(/^fd/i.test(x))); // home-only (fd..) addresses first: they survive a new provider prefix
+  } catch { return homeIps.filter((a) => a.includes(':') && !/^fe80/i.test(a)); }
+}
+async function fixScript(req, res, lan, via, remote) {
+  if (!FIX_PS1) { res.writeHead(404); res.end(); return; }
+  const he = /[?&]l=he\b/.test(req.url || '') || (!/[?&]l=en\b/.test(req.url || '') && pageHe(req));
+  const pi = new AsyncResolver({ timeout: 3000, tries: 1 }); pi.setServers(['127.0.0.1']);
+  const answers = await Promise.all([pi.resolve4(TEST_NAME), pi.resolve6(TEST_NAME)].map((p) => p.catch(() => [])));
+  const servers = [...ownIps].filter((a) => a !== '127.0.0.1' && a !== '::1' && !/^fe80/i.test(a));
+  const head = [
+    `$Lang = ${psq(he ? 'he' : 'en')}; $Self = ${psq(`http://${via.includes(':') ? `[${via}]` : via}/fix.ps1?l=${he ? 'he' : 'en'}`)}`,
+    `$Server = ${psq(lan)}; $Via = ${psq(via)}; $Remote = ${remote ? '$true' : '$false'}; $CaHost = ${psq(CA_HOST)}; $Test = ${psq(TEST_NAME)}`,
+    `$ServerIps = ${psList(servers)}`,
+    `$BlockIps = ${psList([...servers, ...answers.flat(), '0.0.0.0', '::'])}`,
+    `$V6 = ${psList(await stableV6())}`,
+    `$CaDer = ${psq(new crypto.X509Certificate(caCert).raw.toString('base64'))}`,
+  ].join('\r\n');
+  console.log('Windows fix script sent to', plainIp(req.socket.remoteAddress));
+  const body = Buffer.from(`${head}\r\n${FIX_PS1.replace(/\r?\n/g, '\r\n')}`, 'utf8');
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length });
+  res.end(body);
 }
 
 // ---- tell the Pi-hole Plus backend what is known about a device's certificate (shown under "Certificates") ----
@@ -945,10 +993,17 @@ function serveRequest(req, res) {
       'Content-Disposition': `attachment; filename="${der ? 'Home-Block-Page.cer' : 'Home-Pihole-CA.crt'}"` });
     res.end(out); return;
   }
-  if (urlPath === '/ca' || urlPath === '/ca/') {
-    const at = plainIp(req.socket.localAddress), lan = /^127\.|:/.test(at) ? lanIp() : at;
+  if (rawHost === CA_HOST && urlPath === '/' && req.method === 'GET') { res.writeHead(302, { Location: '/ca' }); res.end(); return; }
+  if (urlPath === '/ca' || urlPath === '/ca/' || urlPath === '/fix.ps1') {
+    const at = plainIp(req.socket.localAddress), lan = /^127\.|:/.test(at) || tailnet(at) ? lanIp() : at;
+    // reached over Tailscale: straight to its address, or through "tailscale serve" on 443 (then it comes from 127.0.0.1)
+    const remote = tailnet(ip) || tailnet(at) || req.socket.localPort === 8443;
+    // the script and its command use the address that just worked for this device
+    const tsIp = [...ownIps].find((a) => tailnet(a) && a.includes('.'));
+    const via = rawHost === CA_HOST || (ownIps.has(rawHost) && !rawHost.includes(':') && rawHost !== '127.0.0.1') ? rawHost : remote ? tsIp || CA_HOST : lan;
+    if (urlPath === '/fix.ps1') { fixScript(req, res, lan, via, remote).catch((e) => { console.error('fix script:', e.message); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(renderCaPage(pageHe(req), lan)); return;
+    res.end(renderCaPage(pageHe(req), lan, remote, via)); return;
   }
   if (urlPath === '/__pp/bg.png' && ASSET_BG) { res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }); res.end(ASSET_BG); return; }
   if (urlPath === '/__pp/pi.png' && ASSET_PI) { res.writeHead(200, { 'Content-Type': PI_TYPE, 'Cache-Control': 'public, max-age=86400' }); res.end(ASSET_PI); return; }
