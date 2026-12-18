@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.19.0"
+VERSION = "1.19.1"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -4212,6 +4212,7 @@ def filters_set(body):
 SITE_GROUP = "pihole-plus-sites"
 SITE_COMMENT = "Pi-hole Plus: site exception"
 SITE_LEARN = 12         # seconds after a request to the site in which other blocked requests are taken to belong to it
+SITE_BATCH = 4          # seconds to gather what a site also uses before it is added, in one change
 SITE_MAX = 200
 GOOGLE_ADS = ("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adtrafficquality.google", "googletagservices.com",
               "2mdn.net", "adservice.google.com", "google-analytics.com", "googletagmanager.com", "imasdk.googleapis.com")
@@ -4459,7 +4460,7 @@ def sites_watch():
 
 
 def sites_loop():
-    cursor, swept, recent = time.time(), 0, {}
+    cursor, swept, recent, pending = time.time(), 0, {}, {}
     while True:
         pause = 0.25
         try:
@@ -4485,12 +4486,17 @@ def sites_loop():
                     key = (_same.get(ip, ip), d)
                     # what the device also asks for when it is not on the site (an app in the background) is not the site's
                     if v and r["time"] - v[1] <= SITE_LEARN and now - recent.get(key, 0) > 1800:
-                        added = _site_learn(v[0], [d])
-                        if added:
-                            log("site exception", v[0], "also uses", ", ".join(added))
+                        p = pending.setdefault(v[0], [now, set()])
+                        p[1].add(d)
                     elif not v or r["time"] - v[1] > 120:
                         recent[key] = now
-            left = [a for a, o in _site_open.items() if o["until"] <= now]
+            # a page asks for many blocked addresses at once: each change reloads every list in Pi-hole and holds its
+            # answers meanwhile, so what a site also uses goes in together, a few seconds after the first of it
+            for site in [s for s, p in pending.items() if now - p[0] >= SITE_BATCH]:
+                added = _site_learn(site, pending.pop(site)[1])
+                if added:
+                    log("site exception", site, "also uses", ", ".join(added))
+            left =[a for a, o in _site_open.items() if o["until"] <= now]
             if left or now - swept > 60:
                 swept = now
                 with _visit_lock:
