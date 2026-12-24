@@ -53,7 +53,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.21.0"
+VERSION = "1.21.1"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -285,7 +285,23 @@ def _latest_release():
     req = urllib.request.Request(f"https://github.com/{REPO}/releases/latest", method="HEAD", headers={"User-Agent": "pihole-plus/" + VERSION})
     with urllib.request.urlopen(req, timeout=15) as r:  # redirects to /releases/tag/<version>
         url = r.geturl()
-    return {"tag_name": url.rsplit("/", 1)[-1], "html_url": url, "body": ""}
+    tag, body = url.rsplit("/", 1)[-1], ""
+    try:
+        body = _feed_notes(_gh_get(f"https://github.com/{REPO}/releases.atom"), tag)
+    except Exception as e:
+        log("release notes from the feed:", e)
+    return {"tag_name": tag, "html_url": url, "body": body}
+
+
+def _feed_notes(feed, tag):
+    """The notes of one release, as "- line" lines, from GitHub's release feed (it has no request limit)."""
+    import html
+    text = feed.decode("utf-8") if isinstance(feed, bytes) else feed
+    for entry in re.findall(r"<entry>.*?</entry>", text, re.S):
+        if re.search(r'href="[^"]*/releases/tag/' + re.escape(tag) + '"', entry):
+            content = html.unescape((re.search(r"<content[^>]*>(.*?)</content>", entry, re.S) or ["", ""])[1])
+            return "\n".join("- " + " ".join(html.unescape(re.sub(r"<[^>]+>", "", li)).split()) for li in re.findall(r"<li>(.*?)</li>", content, re.S))
+    return ""
 
 
 def plus_update_check(force=False):
@@ -5122,7 +5138,8 @@ def block_why(body):
         return {"ok": True, "domain": d, "category": key, "label": L(he, en), "items": out}
     st = load_state()
     # 1. the whole device is cut off, or in homework mode
-    if mac and mac in st.get("quarantine", {}):
+    waiting = st.get("quarantine", {})
+    if waiting and any(m in waiting for a, m in neigh_macs() if a in ips):
         add("why", "המכשיר הזה חדש ברשת, והאינטרנט בו סגור עד שמי שמנהל את הרשת יאשר אותו.", "This device is new on the network, and its internet is off until whoever manages the network approves it.")
         return done("cut", "המכשיר ממתין לאישור", "This device waits for approval")
     cut = next((st["blocked"][a] for a in ips if a in st.get("blocked", {})), None)

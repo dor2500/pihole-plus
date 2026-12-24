@@ -87,6 +87,16 @@ check("old notification choices get the new kind", pp.notify_cfg()["kinds"], ["d
 pp.notify_set({"kinds": ["device"]})
 check("and it can be turned off", pp.notify_cfg()["kinds"], ["device"])
 
+clients.clear()
+st = pp.load_state(); st["quarantine"] = {NEW: {"t": 1}}; pp.save_state(st)
+why = lambda ip: pp.block_why({"domain": "ads.example.com", "ip": ip}).get("category")
+check("the block page tells a waiting device why", why(net[NEW]), "cut")
+check("and explains an ordinary block to the others", (why(net[OLD]) != "cut", why("192.168.1.250") != "cut", bool(why(net[OLD]))), (True, True, True))
+
+FEED = """<feed><entry><link href="https://github.com/x/y/releases/tag/v2.0.0"/><content type="html">&lt;ul&gt;&lt;li&gt;One &amp;amp; two&lt;/li&gt;&lt;li&gt;Three&lt;/li&gt;&lt;/ul&gt;</content></entry>
+<entry><link href="https://github.com/x/y/releases/tag/v1.0.0"/><content type="html">&lt;ul&gt;&lt;li&gt;Old&lt;/li&gt;&lt;/ul&gt;</content></entry></feed>"""
+check("release notes from the feed", (pp._feed_notes(FEED, "v2.0.0"), pp._feed_notes(FEED, "v3.0.0")), ("- One & two\n- Three", ""))
+
 open(pp.TOKEN_FILE, "w").write("abc123")
 srv = ThreadingHTTPServer(("127.0.0.1", 0), pp.Handler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()

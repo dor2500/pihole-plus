@@ -9,6 +9,8 @@ User=isponsorblock
 ExecStart=/opt/isponsorblocktv/bin/iSponsorBlockTV --data /var/lib/isponsorblocktv start
 Restart=always
 RestartSec=20
+# it does not always answer a polite stop, and then held up updates and shutdown for a minute and a half
+TimeoutStopSec=10
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

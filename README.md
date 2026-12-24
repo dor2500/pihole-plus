@@ -181,6 +181,7 @@ python demo/screenshots.py          # screenshots with headless Chrome
 python site/build.py                # the website, from site/ into docs/
 python tests/test_safe_search.py    # safe search, homework mode and YouTube rules
 python tests/test_security.py       # new devices, logins, token
+python tests/test_names.py          # every name in the code exists
 python tests/test_auto_update.py    # the nightly update, step by step
 ```
 
