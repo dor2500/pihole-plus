@@ -75,6 +75,11 @@ DEVICES_HE = ["טלוויזיה בסלון", "האייפון של אמא", "המ
 
 
 SAFE = {}
+APPS, PAUSE = {"192.168.1.45": ["tiktok", "roblox"]}, {"ips": [], "pick": ["192.168.1.52"], "until": 0}
+APP_NAMES = [("tiktok", "טיקטוק", "TikTok"), ("instagram", "אינסטגרם", "Instagram"), ("facebook", "פייסבוק ומסנג'ר", "Facebook and Messenger"), ("snapchat", "סנאפצ'ט", "Snapchat"),
+             ("whatsapp", "וואטסאפ", "WhatsApp"), ("discord", "דיסקורד", "Discord"), ("x", "X (טוויטר)", "X (Twitter)"), ("youtube", "יוטיוב", "YouTube"), ("netflix", "נטפליקס", "Netflix"), ("twitch", "טוויץ'", "Twitch"),
+             ("roblox", "רובלוקס", "Roblox"), ("fortnite", "פורטנייט ו-Epic", "Fortnite and Epic"), ("minecraft", "מיינקראפט", "Minecraft"), ("supercell", "בראול סטארס וקלאש", "Brawl Stars and Clash"),
+             ("steam", "סטים", "Steam"), ("playstation", "פלייסטיישן", "PlayStation"), ("xbox", "אקסבוקס", "Xbox"), ("aichat", "צ'אט AI", "AI chat")]
 APPROVE = {"on": True}
 SESSIONS = [{"id": 1, "current_session": True, "valid": True, "cli": False, "login_at": -1200, "remote_addr": "192.168.1.33", "user_agent": "Windows Chrome"},
             {"id": 2, "current_session": False, "valid": True, "cli": False, "login_at": -7200, "remote_addr": "127.0.0.1", "x_forwarded_for": "192.168.1.21", "user_agent": "iPhone Safari"},
@@ -143,9 +148,13 @@ def plus_api(ep, body):
     if ep == "devices":
         out = []
         for i, (name, vendor, last_ip, blocked, q) in enumerate(DEVICES):
+            ip = f"192.168.1.{last_ip}"
+            paused = ip in PAUSE["ips"]
+            blocked = blocked or paused
             out.append({"ip": f"192.168.1.{last_ip}", "ips": [f"192.168.1.{last_ip}"], "name": DEVICES_HE[i] if he else name,
                         "mac": "02:00:00:00:00:%02x" % (i + 1), "vendor": vendor, "last": now - (i * 400 if i < 6 else 7200),
-                        "queries": q, "blocked": bool(blocked), "until": now + 1800 if blocked else 0,
+                        "queries": q, "blocked": bool(blocked), "until": PAUSE["until"] if paused else now + 1800 if blocked else 0,
+                        "by_schedule": bool(blocked) and not paused, "paused": paused, "picked": ip in PAUSE["pick"], "apps": [{"id": a, "name": h if he else e} for a, h, e in APP_NAMES if a in APPS.get(ip, [])],
                         "first": now - 3600 if i == 8 else now - 90 * 86400,
                         "focus": {"until": now + 2700, "cats": ["social", "video", "games"]} if i == 4 else None,
                         "safe": SAFE.get(f"192.168.1.{last_ip}", ["search", "youtube"] if i == 3 else [])})
@@ -305,6 +314,20 @@ def plus_api(ep, body):
             {"name": "המחשב של אבא" if he else "Dad's laptop", "ip": "192.168.1.33", "browser": "Chrome, Windows", "last": now - 60},
             {"name": "האייפון של אמא" if he else "Mom's iPhone", "ip": "192.168.1.21", "browser": "Safari, iPhone", "last": now - 7200},
             {"name": "", "ip": "192.168.1.104", "browser": "Firefox, Linux", "last": now - 5 * 86400}]}
+    if ep == "apps":
+        on = APPS.get(body.get("ip"), [])
+        return {"apps": [{"id": a, "name": h if he else e, "on": a in on, "seen": now - 4000 if a in ("youtube", "whatsapp", "roblox", "tiktok") else 0} for a, h, e in APP_NAMES]}
+    if ep == "apps_set":
+        APPS[body.get("ip")] = body.get("apps", [])
+        return {"status": "ok", "warn": ""}
+    if ep == "pause_start":
+        PAUSE.update(ips=body.get("ips", []), pick=body.get("ips", []), until=now + 60 * body.get("minutes", 60))
+        return {"status": "ok", "cut": len(PAUSE["ips"]), "failed": []}
+    if ep == "pause_stop":
+        PAUSE["ips"] = []
+        return {"status": "ok"}
+    if ep == "schedule_extra":
+        return {"status": "ok"}
     if ep == "safe_set":
         SAFE[body.get("ip")] = body.get("kinds", [])
         return {"status": "ok"}

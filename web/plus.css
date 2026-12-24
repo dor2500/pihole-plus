@@ -593,6 +593,10 @@ html.pp-he .pp-live-list li .pp-ltr { text-align: right; }
 @keyframes ppFlash { from { background: rgba(124, 108, 255, .25); } }
 .pp-new-badge { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: rgba(34, 211, 238, .18); color: var(--pp-accent-2); vertical-align: middle; }
 .pp-cats button { width: auto; border-radius: 999px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; }
+.pp-apps { margin: 10px 0; }
+.pp-pause { margin-bottom: 12px; }
+.pp-pause-list { max-height: 240px; overflow-y: auto; }
+.pp-app-dot { width: 7px; height: 7px; border-radius: 50%; background: #22d3ee; display: inline-block; }
 .pp-focus-chip i { color: #fbbf24 !important; }
 @media (max-width: 767px) {
   #pp-cards { grid-template-columns: 1fr; gap: 10px; margin-bottom: 12px; }

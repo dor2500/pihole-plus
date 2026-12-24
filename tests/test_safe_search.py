@@ -46,6 +46,9 @@ class FTL:
 pp.af_log = lambda *a, **k: None
 pp._public_ips = lambda host: ADDR[host]
 pp.lan_ip, pp.certs_on, pp.own_ips, pp.youtube_status = lambda: "192.168.1.2", lambda: True, lambda: set(), lambda: {}
+V6 = "2001:db8::50"
+near = [(IP, MAC), (V6, MAC)]
+pp.neigh_macs = lambda: near
 bad = 0
 
 
@@ -122,5 +125,63 @@ safe("search")
 check("a device with its own group keeps it", (groups(IP), groups(MAC)), (["Kids", "safe-search"], ["Kids", "safe-search"]))
 safe()
 check("and gets it back as it was", pp.ftl.clients, [{"client": IP, "groups": [77], "comment": "mine"}])
+
+# a device that asks over IPv6 too: Pi-hole finds those requests by the MAC
+pp.ftl.clients[:] = [{"client": MAC, "groups": [77], "comment": "mine"}]
+start = [dict(c) for c in pp.ftl.clients]
+pp.block_device(IP, 30, "Tablet")
+check("cut off on every address", (groups(IP), groups(MAC)), (["no-internet"], ["no-internet"]))
+check("no YouTube change meanwhile", refused(pp.youtube_web_set, {"mac": MAC, "on": True}), True)
+pp.unblock_device(IP)
+check("everything back as it was", pp.ftl.clients, start)
+pp.focus_start(IP, 30, ["games"])
+check("homework on every address", (groups(IP), groups(MAC)), (["Kids", "focus-games"], ["Kids", "focus-games"]))
+pp.block_device(IP, 30, "Tablet")
+pp.unblock_device(IP)
+check("cut off during homework: homework doesn't stay for good", pp.ftl.clients, start)
+near.append(("192.168.1.51", MAC))
+pp.block_device(IP, 30)
+check("a computer with two addresses is cut off on both", (groups(IP), groups(MAC)), (["no-internet"], ["no-internet"]))
+pp.unblock_device(IP)
+near += [("192.168.1.52", MAC), ("192.168.1.53", MAC)]
+pp.block_device(IP, 30)
+check("behind an extender only this address", (groups(IP), groups(MAC)), (["no-internet"], ["Kids"]))
+pp.unblock_device(IP)
+del near[2:]
+
+pp.ftl.clients.clear()
+apps = lambda *a: pp.apps_set({"ip": IP, "apps": list(a)})
+apps("tiktok", "roblox")
+check("apps blocked by MAC", groups(MAC), ["Default", "app-roblox", "app-tiktok"])
+hit = lambda host: pp._app_of(host)
+check("which addresses are the app's", [hit(h) for h in ("www.tiktok.com", "v16.tiktokcdn.com", "netflix.com", "x.com", "xbox.com", "fox.com", "nottiktok.com")], ["tiktok", "tiktok", "netflix", "x", "xbox", None, None])
+rule = next(r["domain"] for r in pp.ftl.rules if r.get("comment") == "pihole-plus: app tiktok")
+check("the rule says the same", [bool(re.search(rule, h)) for h in ("www.tiktok.com", "tiktok.com", "nottiktok.com", "tiktok.com.example.org")], [True, True, False, False])
+safe("search")
+check("together with safe search", groups(MAC), ["Default", "app-roblox", "app-tiktok", "safe-search"])
+apps("youtube")
+check("blocked YouTube and restricted YouTube don't mix", (refused(safe, "youtube"), refused(pp.youtube_web_set, {"mac": MAC, "on": True})), (True, True))
+pp._why_device = lambda ip: ({ip}, None)
+check("the block page says it's an app block", (pp.block_why({"domain": "www.youtube.com", "ip": IP})["category"], pp.block_why({"domain": "www.youtube.com", "ip": V6})["category"]), ("app", "app"))
+safe()
+apps()
+check("off leaves nothing behind", (pp.ftl.clients, pp.load_state()["apps"]), ([], {}))
+
+pp.pause_start({"ips": [IP], "minutes": 60})
+dv = pp.devices()["devices"][0]
+check("family time", (dv["paused"], dv["picked"], dv["blocked"], groups(MAC)), (True, True, True, ["no-internet"]))
+pp.pause_stop()
+check("family time over", (pp.ftl.clients, pp.devices()["devices"][0]["picked"]), ([], True))
+
+pp.schedule_active = lambda s: True
+pp.schedule_set({"ip": IP, "name": "Tablet", "start": "21:00", "end": "07:00"})
+check("bedtime", pp.devices()["devices"][0]["by_schedule"], True)
+pp.schedule_extra({"ip": IP, "minutes": 30})
+pp.schedule_tick()
+check("30 more minutes", pp.devices()["devices"][0]["blocked"], False)
+st = pp.load_state(); st["schedules"][0]["skip_until"] = 1; pp.save_state(st)
+pp.schedule_tick()
+check("then bedtime goes on", pp.devices()["devices"][0]["by_schedule"], True)
+check("more time only during bedtime", refused(pp.schedule_extra, {"ip": "192.168.1.99"}), True)
 print("all passed" if not bad else f"{bad} failed")
 sys.exit(bool(bad))

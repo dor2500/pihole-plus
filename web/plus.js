@@ -1312,6 +1312,7 @@
     const c = el(`<div class="pp-devices pp-no-tr">
       <div class="pp-row"><input class="pp-input" placeholder="${T("חיפוש מכשיר...", "Search device...")}" aria-label="${T("חיפוש", "Search")}"><button class="pp-icon-btn" data-reload title="${T("רענן", "Refresh")}"><i class="fa-solid fa-rotate"></i></button></div>
       <p class="pp-muted pp-small">${T("ניתוק אינטרנט עובד דרך ה-DNS של Pi-hole. מכשיר שמשתמש ב-DNS אחר (למשל DNS מאובטח בדפדפן או ממסר פרטי של אפל) עלול לעקוף אותו.", "Cutting internet works via Pi-hole DNS; devices using other DNS may bypass it.")}</p>
+      <div class="pp-pause"></div>
       <div class="pp-dev-grid"><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div></div></div>`);
     openPanel("devices", T("מכשירים בבית", "Home devices"), "fa-mobile-screen-button", c, { wide: true });
     const grid = c.querySelector(".pp-dev-grid"), search = c.querySelector("input");
@@ -1330,6 +1331,7 @@
           <div class="pp-dev-meta"><span dir="ltr">${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
           ${d.focus ? `<div class="pp-sched-chip on pp-focus-chip"><i class="fa-solid fa-book-open"></i> ${T("מצב שיעורים עד", "Homework mode until")} <span dir="ltr">${new Date(d.focus.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span> · ${esc(catText(d.focus.cats))}</div>` : ""}
           ${(d.safe || []).length ? `<div class="pp-sched-chip on"><i class="fa-solid fa-child-reaching"></i> ${d.safe.map((k) => k === "youtube" ? T("יוטיוב מוגבל", "Restricted YouTube") : T("חיפוש בטוח", "Safe search")).join(" · ")}</div>` : ""}
+          ${(d.apps || []).length ? `<div class="pp-sched-chip on"><i class="fa-solid fa-ban"></i> ${T("חסום:", "Blocked:")} ${esc(d.apps.map((a) => a.name).join(", "))}</div>` : ""}
           ${schedOf(d) ? `<div class="pp-sched-chip ${schedOf(d).active ? "on" : ""}"><i class="fa-solid fa-moon"></i> ${T("זמן שינה", "Bedtime")} <span dir="ltr">${esc(schedOf(d).start)}–${esc(schedOf(d).end)}</span> · ${esc(daysText(schedOf(d).days))}${schedOf(d).active ? " · " + T("פעיל עכשיו", "on now") : ""}</div>` : ""}
           <div class="pp-dev-actions"></div><div class="pp-sched-edit"></div></div>`);
         card.querySelector(".pp-rename").addEventListener("click", () => {
@@ -1355,6 +1357,11 @@
           const b = el(`<button class="pp-btn pp-btn-primary pp-btn-sm"><i class="fa-solid fa-plug"></i> ${T("חבר מחדש", "Reconnect")}</button>`);
           b.addEventListener("click", () => act({ action: "unblock_device", ip: d.ip }, T("המכשיר חובר", "Reconnected")));
           acts.appendChild(b);
+          if (d.by_schedule) for (const m of [15, 30, 60]) {
+            const x = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-hourglass-half"></i> ${m === 60 ? T("עוד שעה", "1 more hour") : T(`עוד ${m} דק'`, `${m} more min`)}</button>`);
+            x.addEventListener("click", () => act({ action: "_extra", ip: d.ip, minutes: m }, T("מחובר לעוד קצת, ואז זמן השינה ממשיך לבד", "Back for a while, then bedtime goes on by itself")));
+            acts.appendChild(x);
+          }
         } else {
           for (const [m, lab] of [[30, T("30 דק'", "30m")], [60, T("שעה", "1h")], [0, T("עד שאחבר", "Until I say")]]) {
             const b = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-power-off"></i> ${lab}</button>`);
@@ -1378,6 +1385,9 @@
           const ss = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-child-reaching"></i> ${T("חיפוש בטוח", "Safe search")}</button>`);
           ss.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(safeForm(d)); });
           acts.appendChild(ss);
+          const ab = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-ban"></i> ${T("חסימת אפליקציות", "Block apps")}</button>`);
+          ab.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(appsForm(d)); });
+          acts.appendChild(ab);
         }
         if (d.pending) { grid.appendChild(card); continue; }
         const sb = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-moon"></i> ${schedOf(d) ? T("ערוך זמן שינה", "Edit bedtime") : T("זמן שינה", "Bedtime")}</button>`);
@@ -1442,6 +1452,61 @@
       });
       return f;
     }
+    // ---- apps: closed on this device until opened again
+    function appsForm(d) {
+      const f = el(`<div class="pp-sched-form"><div class="pp-skeleton"></div></div>`);
+      api("apps", { ip: d.ip }).then((r) => {
+        const day = Date.now() / 1000 - 86400;
+        const list = r.apps.map((a, i) => [a, i]).sort((x, y) => (y[0].seen > day) - (x[0].seen > day) || x[1] - y[1]).map((x) => x[0]);
+        f.innerHTML = `<p class="pp-muted pp-small">${T("סמן מה לחסום במכשיר הזה. זה נשאר חסום עד שתפתח. נקודה = היה בשימוש ב-24 השעות האחרונות, גם אם רק ברקע.", "Choose what to block on this device. It stays blocked until you open it. A dot means used in the last 24 hours, even if only in the background.")}</p>
+          <div class="pp-days pp-cats pp-apps">${list.map((a) => `<button type="button" class="${a.on ? "on" : ""}" aria-pressed="${a.on}" data-app="${esc(a.id)}">${esc(a.name)}${a.seen > day ? `<i class="pp-app-dot" title="${T("היה בשימוש היום", "Used today")}"></i>` : ""}</button>`).join("")}</div>
+          <p class="pp-muted pp-small">${T("נכנס לתוקף תוך כמה דקות, ולפעמים רק אחרי שסוגרים את האפליקציה. לא עובד ב-VPN או בגלישה סלולרית. חסימת פייסבוק יכולה לפגוע גם בתמונות באינסטגרם ובכניסה לאתרים עם חשבון פייסבוק.", "Takes effect within a few minutes, sometimes only after the app is closed. Doesn't work on a VPN or mobile data. Blocking Facebook can also affect pictures on Instagram and logging in to sites with a Facebook account.")}</p>
+          <div class="pp-row-end"><button class="pp-btn pp-btn-primary pp-btn-sm" data-save>${T("שמור", "Save")}</button></div>`;
+        f.querySelectorAll("[data-app]").forEach((b) => b.addEventListener("click", () => b.setAttribute("aria-pressed", b.classList.toggle("on"))));
+        f.querySelector("[data-save]").addEventListener("click", async (e) => {
+          const btn = e.currentTarget, apps = [...f.querySelectorAll("[data-app].on")].map((b) => b.dataset.app);
+          btn.disabled = true;
+          try { const s = await api("apps_set", { ip: d.ip, apps }); if (s.warn) await confirmBox(T("שים לב", "Good to know"), s.warn, T("הבנתי", "Got it"), false, true); toast(apps.length ? T("נשמר. ייכנס לתוקף תוך כמה דקות", "Saved. Takes effect within a few minutes") : T("אין אפליקציות חסומות במכשיר", "No apps are blocked on this device"), "ok"); load(); }
+          catch (err) { toast(err.message, "err"); btn.disabled = false; }
+        });
+      }).catch((e) => { f.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; });
+      return f;
+    }
+    // ---- family time: the internet of the chosen devices is off together
+    const pauseBox = c.querySelector(".pp-pause");
+    function renderPause() {
+      const off = list.filter((d) => d.paused);
+      if (off.length) {
+        const till = Math.max(...off.map((d) => d.until || 0));
+        pauseBox.innerHTML = `<div class="pp-maint-row"><div><b><i class="fa-solid fa-people-roof"></i> ${T("זמן משפחה פעיל", "Family time is on")}</b><span class="pp-muted pp-small">${(off.length === 1 ? T("מכשיר אחד בלי אינטרנט עד", "1 device offline until") : T(`${off.length} מכשירים בלי אינטרנט עד`, `${off.length} devices offline until`))} <span dir="ltr">${new Date(till * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span></span></div><button class="pp-btn pp-btn-primary pp-btn-sm" data-stop>${T("סיים עכשיו", "End now")}</button></div>`;
+        pauseBox.querySelector("[data-stop]").addEventListener("click", async (e) => {
+          e.currentTarget.disabled = true;
+          try { await api("pause_stop", {}); toast(T("כולם חזרו לאינטרנט", "Everyone is back online"), "ok"); } catch (x) { toast(x.message, "err"); }
+          load();
+        });
+        return;
+      }
+      pauseBox.innerHTML = `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-open aria-expanded="false"><i class="fa-solid fa-people-roof"></i> ${T("זמן משפחה: הפסקת אינטרנט לכמה מכשירים", "Family time: pause several devices")}</button><div></div>`;
+      const open = pauseBox.querySelector("[data-open]");
+      open.addEventListener("click", () => {
+        const box = open.nextElementSibling;
+        open.setAttribute("aria-expanded", String(!box.firstChild));
+        if (box.firstChild) { box.innerHTML = ""; return; }
+        const items = list.filter((d) => !d.blocked).sort((a, b) => b.picked - a.picked);
+        const f = el(`<div class="pp-sched-form"><p class="pp-muted pp-small">${T("בחר מי יוצא להפסקה. הבחירה נשמרת לפעם הבאה, והאינטרנט חוזר לבד בסוף.", "Choose who takes a break. Your choice is kept for next time, and the internet comes back by itself.")}</p>
+          <div class="pp-days pp-cats pp-apps pp-pause-list">${items.map((d) => `<button type="button" class="${d.picked ? "on" : ""}" aria-pressed="${!!d.picked}" data-ip="${esc(d.ip)}"><i class="fa-solid ${devIcon(d)}"></i> ${esc(d.name || d.vendor || d.ip)}</button>`).join("")}</div>
+          <div class="pp-row-end">${[[30, T("30 דק'", "30m")], [60, T("שעה", "1h")], [120, T("שעתיים", "2h")]].map(([m, l]) => `<button class="pp-btn pp-btn-primary pp-btn-sm" data-m="${m}">${l}</button>`).join("")}</div></div>`);
+        f.querySelectorAll("[data-ip]").forEach((b) => b.addEventListener("click", () => b.setAttribute("aria-pressed", b.classList.toggle("on"))));
+        f.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", async () => {
+          const ips = [...f.querySelectorAll("[data-ip].on")].map((x) => x.dataset.ip);
+          if (!ips.length) return toast(T("בחר לפחות מכשיר אחד", "Pick at least one device"), "err");
+          f.querySelectorAll("[data-m]").forEach((x) => { x.disabled = true; });
+          try { const r = await api("pause_start", { ips, minutes: +b.dataset.m }); toast(r.failed.length ? T("לא הצליח ב: ", "Failed on: ") + r.failed.join(", ") : (r.cut === 1 ? T("מכשיר אחד בהפסקה", "1 device paused") : T(`${r.cut} מכשירים בהפסקה`, `${r.cut} devices paused`)), r.failed.length ? "err" : "ok"); load(); }
+          catch (x) { toast(x.message, "err"); f.querySelectorAll("[data-m]").forEach((y) => { y.disabled = false; }); }
+        }));
+        box.appendChild(f);
+      });
+    }
     // ---- homework mode: block social / video / games for a while
     const CATS = [["social", "fa-comments", T("רשתות חברתיות", "Social media")], ["video", "fa-play", T("וידאו", "Video")], ["games", "fa-gamepad", T("משחקים", "Games")]];
     const catText = (cats) => (cats || []).map((c) => (CATS.find((x) => x[0] === c) || [0, 0, c])[2]).join(", ");
@@ -1462,6 +1527,7 @@
     async function act(a, msg) {
       try {
         if (a.action === "_focus_start") await api("focus_start", a);
+        else if (a.action === "_extra") await api("schedule_extra", { ip: a.ip, minutes: a.minutes });
         else if (a.action === "_approve") await api("device_approve", { mac: a.mac });
         else if (a.action === "_focus_stop") await api("focus_stop", a);
         else await api("action", a);
@@ -1471,7 +1537,7 @@
     async function load() {
       try {
         const [dv, sc] = await Promise.all([api("devices"), api("schedules").catch(() => ({ schedules: [] }))]);
-        list = dv.devices; scheds = sc.schedules || []; render();
+        list = dv.devices; scheds = sc.schedules || []; render(); renderPause();
       }
       catch (err) { grid.innerHTML = `<p class="pp-err">${esc(err.message)}</p>`; }
     }

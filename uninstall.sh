@@ -22,10 +22,15 @@ tok = open("/etc/pihole-plus/token").read().strip()
 def call(ep, body):
     r = urllib.request.Request("http://127.0.0.1:8095/" + ep, json.dumps(body).encode(), {"X-Plus-Token": tok, "X-Orig-Method": "POST", "Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(r, timeout=30))
-if json.load(open("/etc/pihole-plus/state.json")).get("safe_search"):
+state = json.load(open("/etc/pihole-plus/state.json"))
+for ip in state.get("focus", {}):
+    call("focus_stop", {"ip": ip})
+if state.get("safe_search") or state.get("apps"):
     for d in call("devices", {})["devices"]:
         if d.get("safe"):
             call("safe_set", {"ip": d["ip"], "kinds": []})
+        if d.get("apps"):
+            call("apps_set", {"ip": d["ip"], "apps": []})
 if json.load(open("/etc/pihole-plus/state.json")).get("quarantine"):
     call("approve_devices_set", {"on": False})  # new devices that still wait for approval
 PY

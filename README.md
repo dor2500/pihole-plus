@@ -34,6 +34,9 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 - 📡 **Live activity**: the latest requests on the network as they happen, with blocked ones highlighted.
 - 🧒 **Safe search, per device**: pick a child's device, and Google, Bing and DuckDuckGo always filter adult results on it; YouTube can be set to restricted mode too. Nothing is installed on the device and it can't be switched off there. Other search engines, a VPN or mobile data are not covered.
 - 📚 **Homework mode**: block only social media, video and/or games on one device for 30 min to 2 hours; everything else keeps working.
+- 🚫 **Block apps, per device**: TikTok, Instagram, YouTube, Roblox, Fortnite, AI chat and more, 18 in all, on one device until you open them again. It shows which ones the device used today, and the block page explains the block. It works through DNS, so not on a VPN or mobile data.
+- 👨‍👩‍👧 **Family time**: turn the internet off on several devices at once for 30 minutes to 2 hours. Your choice of devices is remembered, and it all comes back by itself.
+- ⏳ **A little longer**: 15, 30 or 60 more minutes during bedtime, and then bedtime goes on by itself.
 - 🆕 **New device alerts**: a notification when an unknown device joins the network, and a "New" badge on it.
 - 🚪 **Approve new devices** (off until you turn it on, in the settings): a device that was never on the network gets no internet until you approve it. Like every cut-off here it works through DNS, within a minute or two. A phone whose private Wi-Fi address rotates counts as new after each change.
 - 🔑 **Who's logged in**: see every open login to the interface and log out one or all of the others. The first time the interface is opened from a new device or browser, you get a notification.
