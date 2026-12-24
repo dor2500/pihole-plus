@@ -1025,7 +1025,8 @@ function serveRequest(req, res) {
   const accept = String(req.headers.accept || '');
   const dest = String(req.headers['sec-fetch-dest'] || '');
   if ((dest && dest !== 'document' && dest !== 'iframe') || (!dest && accept && !/text\/html|\*\/\*/.test(accept))) {
-    res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return;
+    // a background request (fetch) must fail in the browser as with any other blocker: an empty answer that loads looks like "not blocked"
+    res.writeHead(204, { 'Cache-Control': 'no-store', ...(dest === 'empty' && { 'Cross-Origin-Resource-Policy': 'same-origin' }) }); res.end(); return;
   }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(ownPage(req.headers.host, pageHe(req)) || renderBlockPage(req.headers.host, !!req.socket.encrypted, pageHe(req)));
