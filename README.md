@@ -180,3 +180,7 @@ The demo data (`demo/data/`) is not in the repository because it contains Pi-hol
 ## License
 
 MIT. This is an independent project, not affiliated with Pi-hole LLC; Pi-hole is a registered trademark of Pi-hole LLC.
+
+## תנאי שימוש ופרטיות | Terms and Privacy
+
+[תנאי שימוש | Terms of Use](TERMS.md) · [מדיניות פרטיות | Privacy Policy](PRIVACY.md)
