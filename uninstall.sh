@@ -15,6 +15,18 @@ if [ -s /etc/pihole-plus/state.json ] && running pihole-plus; then
     curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "Content-Type: application/json" \
       -d "{\"action\":\"unblock_device\",\"ip\":\"$ip\"}" http://127.0.0.1:8095/action >/dev/null || true
   done
+  # safe search: the devices' own entries go back to how they were
+  python3 - <<'PY' || true
+import json, urllib.request
+tok = open("/etc/pihole-plus/token").read().strip()
+def call(ep, body):
+    r = urllib.request.Request("http://127.0.0.1:8095/" + ep, json.dumps(body).encode(), {"X-Plus-Token": tok, "X-Orig-Method": "POST", "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=30))
+if json.load(open("/etc/pihole-plus/state.json")).get("safe_search"):
+    for d in call("devices", {})["devices"]:
+        if d.get("safe"):
+            call("safe_set", {"ip": d["ip"], "kinds": []})
+PY
   # sites whose ads are left alone: take their rules and the temporary group out of Pi-hole
   for site in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("sites",{})))'); do
     curl -s -X POST -H "X-Plus-Token: $TOKEN" -H "X-Orig-Method: POST" -H "Content-Type: application/json" \

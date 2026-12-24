@@ -751,6 +751,12 @@ def unblock_loop():
             log("unblock loop error:", e)
 
 
+def _device_key(mac, ip):
+    """How a device is kept in Pi-hole's client list: by MAC, so a new address doesn't matter; by address when no MAC is known (VPN)."""
+    mac = str(mac or "").lower()
+    return mac if re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac) and mac != "00:00:00:00:00:00" else ip
+
+
 def devices():
     data = ftl.call("GET", "/network/devices?max_devices=80&max_addresses=4")
     full = load_state()
@@ -781,6 +787,7 @@ def devices():
             "first": d.get("firstSeen") or 0,
             "focus": ({"until": focus[main["ip"]]["until"], "cats": focus[main["ip"]].get("cats", [])}
                       if main["ip"] in focus else None),
+            "safe": full.get("safe_search", {}).get(_device_key(d.get("hwaddr"), main["ip"]), []),
         })
     out.sort(key=lambda x: (not x["blocked"], -x["last"]))
     return {"devices": out}
@@ -935,6 +942,11 @@ def check_domain(domain):
         pass
     me = own_ips() | {"localhost", "pi.hole", "127.0.0.1", "::1", os.uname().nodename}
     blocked_for -= me
+    # sent to the engine's safe-search address (or to the YouTube ad remover): Pi-hole counts it as blocked, but the site opens
+    st = load_state()
+    kinds = {k for v in st.get("safe_search", {}).values() for k in v}
+    if any(k in kinds and re.search(p, d) for k, p, _ in SAFE_RULES) or (st.get("youtube_web") and re.search(r"^(www|m)\.youtube\.com$", d)):
+        blocked_for = set()
     allowed_for -= me
     # 4. verdict from reality, not from the mere presence in a list
     deny_on = [r for r in rules if r["type"] == "deny" and r["enabled"]]
@@ -2536,6 +2548,10 @@ def focus_start(ip, minutes, cats, name=""):
         raise ApiError(L("כתובת IP לא תקינה", "Invalid IP address"))
     cats = [c for c in (cats or []) if c in FOCUS_CATEGORIES] or ["social", "video", "games"]
     minutes = max(5, min(int(minutes or 60), 600))
+    # the groups the device has by its MAC or its network: the entry made here for its address hides them from Pi-hole
+    dev = next((d for d in devices()["devices"] if ip in d["ips"]), {"ips": [ip], "mac": ""})
+    usual = _client_groups(dev, [c for c in ftl.call("GET", "/clients").get("clients", []) if c["client"].lower() != ip.lower()])
+    skip = {g["id"] for g in all_groups() if g["name"] == YT_GROUP or (g["name"] == SAFE_GROUPS["youtube"] and "video" in cats)}
     with state_lock:
         st = load_state()
         if ip in st.get("blocked", {}):
@@ -2547,7 +2563,7 @@ def focus_start(ip, minutes, cats, name=""):
             focus[ip] = {"existed": existing is not None,
                          "prev_groups": existing["groups"] if existing else None,
                          "prev_comment": existing.get("comment") if existing else None}
-        base = [g for g in (focus[ip]["prev_groups"] or normal_default_groups()) if g not in ids.values()]
+        base = [g for g in (focus[ip]["prev_groups"] or usual) if g not in ids.values() and g not in skip]
         groups = base + [ids[c] for c in cats]
         focus[ip].update(until=int(time.time() + minutes * 60), cats=cats, name=name)
         comment = f"Pi-hole Plus: homework mode ({name})" if name else "Pi-hole Plus: homework mode"
@@ -2558,10 +2574,6 @@ def focus_start(ip, minutes, cats, name=""):
         save_state(st)
     af_log(f"מצב שיעורים הופעל ל-{name or ip} ל-{minutes} דקות", f"Homework mode on for {name or ip} for {minutes} min", kind="action")
     return {"status": "focus", "ip": ip, "until": st["focus"][ip]["until"]}
-
-
-def normal_default_groups():
-    return [0]
 
 
 def focus_stop(ip, auto=False):
@@ -2592,6 +2604,149 @@ def focus_loop():
                     focus_stop(ip, auto=True)
         except Exception as e:
             log("focus loop error:", e)
+
+
+# --------------------------------------------------------------------------- safe search, per device
+# The search engines offer an address of their own that always filters adult results. A rule in a Pi-hole group answers a
+# device in that group with that address, so nothing is installed on the device and it can't be switched off in the browser.
+SAFE_GROUPS = {"search": "pihole-plus-safe-search", "youtube": "pihole-plus-safe-youtube"}
+SAFE_COMMENT = "pihole-plus: safe search"
+SAFE_RULES = [
+    ("search", r"^www\.google\.(com|cat|[a-z]{2}|com?\.[a-z]{2})$", "forcesafesearch.google.com"),
+    ("search", r"^www\.bing\.com$", "strict.bing.com"),
+    ("search", r"^(www\.)?duckduckgo\.com$", "safe.duckduckgo.com"),
+    ("youtube", r"^((www|m)\.)?youtube\.com$", "restrictmoderate.youtube.com"),
+    ("youtube", r"^www\.youtube-nocookie\.com$", "restrictmoderate.youtube.com"),
+    ("youtube", r"^(youtubei|youtube)\.googleapis\.com$", "restrictmoderate.youtube.com"),
+]
+_safe_lock = threading.Lock()
+
+
+def _public_ips(host):
+    """The host's addresses on the internet; a blocked or home answer doesn't count."""
+    import ipaddress
+    import socket
+    try:
+        found = {a[4][0] for a in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        return []
+    return sorted(a for a in found if ipaddress.ip_address(a).is_global)
+
+
+def _safe_ensure(kinds):
+    """The groups and rules of these kinds, with the engines' current addresses. Returns {kind: group id}."""
+    groups = {g["name"]: g["id"] for g in all_groups()}
+    regs = [d for d in ftl.call("GET", "/domains/deny/regex").get("domains", []) if (d.get("comment") or "").startswith(SAFE_COMMENT)]
+    ids, ips = {}, {}
+    for kind in kinds:
+        if SAFE_GROUPS[kind] not in groups:
+            r = ftl.call("POST", "/groups", {"name": SAFE_GROUPS[kind], "enabled": True, "comment": "Managed by Pi-hole Plus: safe search for the devices in it"})
+            groups[SAFE_GROUPS[kind]] = r["groups"][0]["id"]
+        ids[kind] = groups[SAFE_GROUPS[kind]]
+    for kind, pat, host in SAFE_RULES:
+        if kind not in kinds:
+            continue
+        now = ips.setdefault(host, _public_ips(host))
+        mine = [d for d in regs if d["domain"].startswith(pat + ";")]
+        old = re.findall(r"reply=([^;]+)", mine[0]["domain"]) if mine else []
+        want = []
+        # IPv6 first: Pi-hole (FTL 6.9) reads "2001:..." after an IPv4 address as its first number and answers 200.x.x.x
+        for v6 in (True, False):
+            have = [a for a in now if (":" in a) == v6]
+            keep = [a for a in old if (":" in a) == v6]
+            pick = next((a for a in keep if a in have or not have), have[0] if have else None)
+            if pick:
+                want.append(pick)
+        if not any("." in a for a in want):
+            raise ApiError(L(f"לא התקבלה כתובת של {host}. בדוק את החיבור לאינטרנט ונסה שוב.", f"Could not look up {host}. Check the internet connection and try again."))
+        rule = pat + "".join(";reply=" + a for a in want)
+        if len(mine) == 1 and mine[0]["domain"] == rule and mine[0].get("groups") == [ids[kind]] and mine[0].get("enabled"):
+            continue
+        for d in mine:
+            ftl.call("DELETE", "/domains/deny/regex/" + q(d["domain"]))
+        ftl.call("POST", "/domains/deny/regex", {"domain": rule, "comment": f"{SAFE_COMMENT} ({kind})", "groups": [ids[kind]], "enabled": True})
+    return ids
+
+
+def _safe_exceptions(kinds, groups):
+    """Allow rules made at home that win over safe search for a device in these groups."""
+    names = {"search": ["www.google.com", "www.google.co.il", "www.bing.com", "duckduckgo.com"], "youtube": ["www.youtube.com", "m.youtube.com", "youtubei.googleapis.com"]}
+    out = []
+    for n in (n for k in kinds for n in names[k]):
+        res = ftl.call("GET", f"/search/{q(n)}?partial=false&N=20&debug=false").get("search", {})
+        if any(r.get("type") == "allow" and r.get("enabled") and set(r.get("groups") or []) & set(groups) for r in res.get("domains", [])):
+            out.append(n)
+    return out
+
+
+def safe_set(body):
+    """Turns safe search and restricted YouTube on or off for one device."""
+    ip = str(body.get("ip") or "")
+    kinds = [k for k in SAFE_GROUPS if k in (body.get("kinds") or [])]
+    dev = next((d for d in devices()["devices"] if ip in d["ips"]), None)
+    if not dev:
+        raise ApiError(L("המכשיר לא נמצא", "Device not found"))
+    st = load_state()
+    if any(a in st.get("blocked", {}) or a in st.get("focus", {}) for a in dev["ips"]):
+        raise ApiError(L("המכשיר מנותק או במצב שיעורים. סיים את זה קודם, ואז שנה את החיפוש הבטוח.",
+                         "This device is cut off or in homework mode. End that first, then change safe search."))
+    key = _device_key(dev["mac"], dev["ip"])
+    if "youtube" in kinds and key in st.get("youtube_web", []):
+        raise ApiError(L("במכשיר הזה פועלת הסרת פרסומות ביוטיוב, והיא לא עובדת יחד עם יוטיוב מוגבל. כבה אותה קודם במסך התעודות.",
+                         "This device uses YouTube without ads, which doesn't work together with restricted YouTube. Turn it off first in the certificates screen."))
+    with _safe_lock:
+        ids = _safe_ensure(kinds)
+        ours = {g["id"] for g in all_groups() if g["name"] in SAFE_GROUPS.values()}
+        with state_lock:
+            clients = ftl.call("GET", "/clients").get("clients", [])
+            base = [g for g in _client_groups(dev, clients) if g not in ours]
+            names = {a.lower() for a in dev["ips"]} | {key}
+            entries = [c for c in clients if c["client"].lower() in names]
+            entries.sort(key=lambda c: c.get("comment") == SAFE_COMMENT)  # the one made here last, it may not be needed any more
+            for c in entries:
+                groups = [g for g in c["groups"] if g not in ours] + list(ids.values())
+                rest = [x for x in clients if x is not c]
+                if not ids and c.get("comment") == SAFE_COMMENT and sorted(groups) == sorted(_client_groups(dev, rest)):
+                    ftl.call("DELETE", "/clients/" + q(c["client"]))
+                    clients = rest
+                elif sorted(groups) != sorted(c["groups"]):
+                    ftl.call("PUT", "/clients/" + q(c["client"]), {"groups": groups, "comment": c.get("comment") or ""})
+                    c["groups"] = groups
+            if ids and not any(c["client"].lower() == key for c in entries):
+                ftl.call("POST", "/clients", {"client": key, "groups": base + list(ids.values()), "comment": SAFE_COMMENT})
+            st = load_state()
+            safe = st.setdefault("safe_search", {})
+            safe.pop(key, None)
+            if kinds:
+                safe[key] = kinds
+            save_state(st)
+    who = dev["name"] or dev["vendor"] or ip
+    if kinds:
+        af_log(f"חיפוש בטוח הופעל ל-{who}", f"Safe search on for {who}", kind="action")
+    else:
+        af_log(f"חיפוש בטוח כובה ל-{who}", f"Safe search off for {who}", kind="action")
+    warn = ""
+    try:
+        names = ", ".join(_safe_exceptions(kinds, base))
+        if names:
+            warn = L(f"יש אצלך כלל שמתיר תמיד את {names}, והוא חזק מהסינון. כדי שהסינון יעבוד גם שם, מחק את הכלל במסך הדומיינים.",
+                     f"You have a rule that always allows {names}, and it wins over the filter. To filter there too, delete that rule under Domains.")
+    except Exception as e:
+        log("safe search exceptions:", e)
+    return {"status": "ok", "safe": kinds, "warn": warn}
+
+
+def safe_loop():
+    """Bing and DuckDuckGo move to other addresses from time to time."""
+    while True:
+        time.sleep(6 * 3600)
+        try:
+            kinds = {k for v in load_state().get("safe_search", {}).values() for k in v}
+            if kinds:
+                with _safe_lock:
+                    _safe_ensure([k for k in SAFE_GROUPS if k in kinds])
+        except Exception as e:
+            log("safe search loop:", e)
 
 
 # --------------------------------------------------------------------------- face ID / fingerprint login (WebAuthn passkeys)
@@ -3499,6 +3654,9 @@ def ai_insight(force=False):
     cached = _insight.get(lang())
     if not force and cached and time.time() - cached["at"] < 3 * 3600:
         return cached
+    c = ai_conf()
+    if not force and all(is_keyless(c, n) for n in provider_chain(c)):
+        return {"ask": True}  # no provider was chosen here, so nothing about the home goes to a public service until someone asks for it
     fresh = [dict(e, hours_ago=round((time.time() - e["t"]) / 3600, 1)) for e in events(6) if time.time() - e["t"] < 12 * 3600][:3]
     rl = []
     try:
@@ -3753,6 +3911,9 @@ def youtube_web_set(body):
         raise ApiError(L("מזהה מכשיר לא תקין", "Invalid device id"))
     if on and not certs_on():
         raise ApiError(L("קודם הפעל את מסך התעודות", "Turn on the certificate component first"))
+    if on and "youtube" in load_state().get("safe_search", {}).get(mac, []):
+        raise ApiError(L("במכשיר הזה פועל יוטיוב מוגבל (חיפוש בטוח). כבה אותו קודם במסך המכשירים.",
+                         "Restricted YouTube (safe search) is on for this device. Turn it off first in Home devices."))
     if on:
         d = next((d for d in devices()["devices"] if str(d.get("mac") or "").lower() == mac), {})
         if re.search(r"\blg\b|lge|webos|\btv\b|טלוויזיה|roku|chromecast|bravia|playstation|xbox|nintendo", f"{d.get('vendor') or ''} {d.get('name') or ''}".lower()):
@@ -3762,7 +3923,7 @@ def youtube_web_set(body):
         gid = _ensure_youtube_group()
         c = find_client(mac)
         groups = [g for g in (c["groups"] if c else [0]) if g != gid] + ([gid] if on else [])
-        if c and not on and (c.get("comment") or "") == YT_COMMENT:
+        if c and not on and (c.get("comment") or "") in (YT_COMMENT, SAFE_COMMENT) and groups == [0]:
             ftl.call("DELETE", "/clients/" + q(c["client"]))  # the entry was made only for this
         elif c:
             ftl.call("PUT", "/clients/" + q(c["client"]), {"groups": groups, "comment": c.get("comment") or ""})
@@ -4948,6 +5109,7 @@ MUTATING = {
     "schedule_delete": schedule_delete,
     "power": lambda b: power(b.get("what")),
     "focus_start": lambda b: focus_start(b.get("ip", ""), b.get("minutes"), b.get("cats"), b.get("name") or ""),
+    "safe_set": safe_set,
     "focus_stop": lambda b: focus_stop(b.get("ip", "")),
     "wa_reg_begin": wa_reg_begin,
     "wa_reg_finish": wa_reg_finish,
@@ -5125,6 +5287,7 @@ def main():
     threading.Thread(target=schedule_loop, daemon=True).start()
     threading.Thread(target=netmon_loop, daemon=True).start()
     threading.Thread(target=focus_loop, daemon=True).start()
+    threading.Thread(target=safe_loop, daemon=True).start()
     threading.Thread(target=ratelimit_loop, daemon=True).start()
     threading.Thread(target=plus_update_loop, daemon=True).start()
     threading.Thread(target=https_renew_loop, daemon=True).start()

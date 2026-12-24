@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi-hole Plus: a friendlier Pi-hole</title>
+<meta name="description" content="A free add-on for Pi-hole 6: a Hebrew and English interface, rules per device, the reason a site is blocked, an AI assistant, and a server that repairs and updates itself.">
+<meta name="theme-color" content="#b80f3c">
+<link rel="canonical" href="https://dor2500.github.io/pihole-plus/en/">
+<link rel="alternate" hreflang="he" href="https://dor2500.github.io/pihole-plus/"><link rel="alternate" hreflang="en" href="https://dor2500.github.io/pihole-plus/en/">
+<meta property="og:type" content="website"><meta property="og:title" content="Pi-hole Plus: a friendlier Pi-hole"><meta property="og:description" content="A free add-on for Pi-hole 6: a Hebrew and English interface, rules per device, the reason a site is blocked, an AI assistant, and a server that repairs and updates itself.">
+<meta property="og:url" content="https://dor2500.github.io/pihole-plus/en/"><meta property="og:image" content="https://dor2500.github.io/pihole-plus/screenshots/dashboard-en-light.png">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/karantina-700-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="logo" href="#top" dir="ltr"><bdi class="nb">Pi-hole Plus</bdi></a>
+  <nav aria-label="Main"><a href="#kids">For kids</a><a href="#why">Why blocked</a><a href="#server">The server</a><a href="#privacy">Privacy</a><a href="#install">Install</a></nav>
+  <span class="links"><a href="../" lang="he" hreflang="he">עברית</a><a href="https://github.com/dor2500/pihole-plus">GitHub</a></span>
+</div></header>
+<main id="main">
+<section class="hero" id="top"><div class="wrap">
+  <div class="say">
+    <h1>A <bdi class="nb">Pi-hole</bdi> that explains itself</h1>
+    <p><bdi class="nb">Pi-hole</bdi> blocks ads and tracking for the whole home. <bdi class="nb">Pi-hole Plus</bdi> sits on top of the one you already have and adds a friendlier interface, rules for each device and a server that repairs itself.</p>
+    <p class="go"><a class="btn" href="#install">Install</a><span>Free and open source. Version 1.20.0</span></p>
+  </div>
+  <div class="scene">
+    <svg viewBox="0 0 640 520" role="img" aria-label="Pi-hole Plus">
+  <defs>
+    <linearGradient id="wall" x1="0" x2="1"><stop offset="0" stop-color="#ffe3e8"/><stop offset="1" stop-color="#f7bcc8"/></linearGradient>
+    <clipPath id="pit"><path d="M0 0H640V400H452C452 470 408 512 344 512S236 470 236 400H0Z"/></clipPath>
+  </defs>
+  <path d="M0 400C60 372 110 392 170 380S520 372 640 392V520H0Z" fill="#7d0a2c"/>
+  <path d="M0 414H640V520H0Z" fill="#4a0620"/>
+  <!-- trees -->
+  <g fill="#1f6b45"><path d="M46 400C6 382 10 318 44 296C36 262 76 240 98 268C132 286 128 372 90 400Z"/><path d="M566 402C540 384 544 330 570 318C584 290 626 304 624 338C644 366 630 394 604 402Z"/></g>
+  <g fill="#2f8f5d"><path d="M46 400C22 372 26 326 50 304C48 284 66 262 86 264C60 292 74 350 60 400Z"/><path d="M566 402C552 374 558 338 578 322C588 306 604 304 612 312C588 330 594 372 580 402Z"/></g>
+  <path d="M70 402V340M592 404V350" stroke="#4a0620" stroke-width="7" stroke-linecap="round"/>
+  <!-- house -->
+  <path d="M430 40h34v66h-34z" fill="#7d0a2c"/><path d="M424 34h46v14h-46z" fill="#4a0620"/>
+  <path d="M320 14L556 152H84Z" fill="#4a0620"/><path d="M320 14L556 152H506L300 26Z" fill="#6b0a2c"/>
+  <path d="M116 146H524V404H116Z" fill="url(#wall)"/>
+  <g class="room" data-room="tablet"><path class="bg" d="M130 158H313V272H130Z"/>
+    <path d="M146 236h112v36H146z" fill="#2f8f5d"/><path d="M146 224c0-12 28-12 28 0v14h-28z" fill="#fff"/><path d="M174 236h84v14h-84z" fill="#1f6b45"/>
+    <g transform="rotate(-8 262 212)"><rect x="232" y="188" width="62" height="44" rx="6" fill="#2a0614"/><rect class="scr" x="237" y="193" width="52" height="34" rx="2"/></g>
+    <path d="M150 172l12 9 12-9 12 9 12-9 12 9 12-9" fill="none" stroke="#b80f3c" stroke-width="3"/></g>
+  <g class="room" data-room="laptop"><path class="bg" d="M327 158H510V272H327Z"/>
+    <path d="M346 236H494V244H346ZM354 244h8v28h-8zM478 244h8v28h-8z" fill="#7a3b1c"/>
+    <rect x="386" y="190" width="70" height="46" rx="4" fill="#2a0614"/><rect class="scr" x="391" y="195" width="60" height="36"/><path d="M374 234h94v5h-94z" fill="#5b1430"/>
+    <path d="M340 176h34v6h-34z" fill="#7a3b1c"/><path d="M343 160h6v16h-6zM351 164h5v12h-5zM358 160h8v16h-8z" fill="#b80f3c"/></g>
+  <g class="room" data-room="tv"><path class="bg" d="M130 286H313V400H130Z"/>
+    <rect x="166" y="300" width="112" height="64" rx="4" fill="#2a0614"/><rect class="scr" x="171" y="305" width="102" height="54"/>
+    <path d="M150 376H296V392H150ZM160 392h8v8h-8zM278 392h8v8h-8z" fill="#7a3b1c"/><path d="M214 364h16v12h-16z" fill="#2a0614"/></g>
+  <g class="room" data-room="phone"><path class="bg" d="M327 286H510V400H327Z"/>
+    <path d="M344 346c0-22 26-22 28-6h72c4-16 28-16 28 6v44H344z" fill="#b80f3c"/><path d="M364 354h88v20h-88z" fill="#8f0b2f"/>
+    <g transform="rotate(10 410 334)"><rect x="396" y="308" width="28" height="50" rx="5" fill="#2a0614"/><rect class="scr" x="399" y="313" width="22" height="38" rx="1"/></g>
+    <path d="M490 306v84" stroke="#2a0614" stroke-width="4"/><path d="M474 318l8-20h16l8 20z" fill="#ffc94d"/></g>
+  <path d="M313 158h14V400h-14zM130 272H510v14H130z" fill="#d98a9c"/><path d="M106 398H534V408H106Z" fill="#2a0614"/>
+  <!-- the hole under the house, where the blocked things land -->
+  <path d="M236 408C236 470 280 512 344 512S452 470 452 408Z" fill="#16020a"/><path d="M236 408C236 470 280 512 344 512C296 500 262 462 262 408Z" fill="#2f0415"/>
+  <g clip-path="url(#pit)">
+    <g class="tag"><path d="M284 446h74l14 17-14 17h-74z" fill="#ffc94d"/><circle cx="357" cy="463" r="4" fill="#16020a"/><path d="M296 457h42M296 468h28" stroke="#7a3b1c" stroke-width="4" stroke-linecap="round"/></g>
+    <g class="tag"><g transform="rotate(16 372 462)"><path d="M334 444h70v34h-70z" fill="#ff8fa6"/><circle cx="352" cy="461" r="8" fill="#8f0b2f"/><path d="M368 455h26M368 466h18" stroke="#8f0b2f" stroke-width="4" stroke-linecap="round"/></g></g>
+  </g>
+</svg>
+
+    <div class="ask">
+      <div class="rooms" role="group" aria-label="Pick a device"><button type="button" data-room="tablet" aria-pressed="true">The kids' tablet</button><button type="button" data-room="tv" aria-pressed="false">The living-room TV</button><button type="button" data-room="phone" aria-pressed="false">Mom's phone</button><button type="button" data-room="laptop" aria-pressed="false">Dad's computer</button></div>
+      <ul id="answers" aria-live="polite"><li class="safe"><bdi dir="ltr">www.google.com</bdi><span>Opens with safe search</span></li><li class="no"><bdi dir="ltr">www.roblox.com</bdi><span>Homework mode, until 17:00</span></li><li class="ok"><bdi dir="ltr">en.wikipedia.org</bdi><span>Opens</span></li></ul>
+      <p class="note">An example. Pick a device to see what it asked for.</p>
+    </div>
+  </div>
+</div></section>
+<section class="band blush" id="kids"><div class="wrap duo"><div><h2>Rules for one device, not the whole home</h2><p class="lead">Pick the kids' tablet, and your own computer carries on as usual. Nothing is installed on the device itself.</p><dl><div><dt>Safe search</dt><dd>Google, Bing and DuckDuckGo filter adult results, and YouTube can be restricted too. It can't be switched off on the device.</dd></div><div><dt>Bedtime</dt><dd>The device goes offline at the hour you set and comes back in the morning.</dd></div><div><dt>Homework mode</dt><dd>Social media, video and games close for 30 minutes to two hours. Everything else works.</dd></div><div><dt>What's it doing?</dt><dd>Where a device went in the last 24 hours, what was blocked and when it was active.</dd></div></dl></div><figure><img class="" src="../img/site-devices-en.webp" width="1440" height="1195" alt="The home devices screen, with cut-off, homework and safe search buttons" loading="lazy"></figure></div></section>
+<section class="band " id="why"><div class="wrap duo"><div><h2>A site won't open? You get the reason</h2><p class="lead">Type an address, and <bdi class="nb">Pi-hole Plus</bdi> checks what really happens to it right now, for each device.</p><dl><div><dt>Why it's blocked</dt><dd>The category, and the list or rule that decided, in plain words.</dd></div><div><dt>Open it for a while</dt><dd>Ten minutes or an hour, then everything goes back by itself.</dd></div><div><dt>Ask from the block page</dt><dd>Whoever is blocked writes why they need the site, and you approve with one click.</dd></div><div><dt>Ask the AI assistant</dt><dd>“Anything unusual today?” It checks your data before it answers, and changes something only after you confirm.</dd></div></dl></div><figure><img class="" src="../img/site-check-en.webp" width="1440" height="1195" alt="The result of checking a blocked site, with the reason" loading="lazy"></figure></div></section>
+<section class="band wine" id="server"><div class="wrap duo"><div><h2>The server looks after itself</h2><p class="lead">Every ten minutes it checks that everything works, and fixes what is safe to fix by itself.</p><dl><div><dt>Automatic nightly update</dt><dd>A backup, then the system, <bdi class="nb">Pi-hole</bdi> and <bdi class="nb">Pi-hole Plus</bdi>. A restart only when an update needs it. Off until you turn it on.</dd></div><div><dt>A backup every day</dt><dd>The last 14 are kept, and restoring takes one click.</dd></div><div><dt>Phone notifications</dt><dd>A new device, a dropped connection or a repair, through the free ntfy app.</dd></div><div><dt>Fingerprint login</dt><dd>Log in from your phone with a fingerprint or Face ID instead of the password.</dd></div></dl></div><figure><img class="" src="../img/site-health-en.webp" width="1440" height="1195" alt="The server health screen" loading="lazy"></figure></div></section>
+<section class="band " id="ads"><div class="wrap duo"><div><h2>The ads <bdi class="nb">Pi-hole</bdi> alone doesn't catch</h2><p class="lead">Some ads come from the same address as the content. Those need separate tools, which you turn on only if you want them.</p><dl><div><dt>YouTube on the TV</dt><dd>The server mutes ads, presses Skip and jumps over sponsor segments. An ad that can't be skipped plays without sound.</dd></div><div><dt>YouTube in the browser</dt><dd>No extension, only on devices you choose and where you installed the home certificate.</dd></div><div><dt>Blocking check</dt><dd>Shows what each group of devices is really protected from, and closes a gap with one click.</dd></div><div><dt>Support a site</dt><dd>Leave the ads on for a site you care about, only while someone is on it.</dd></div></dl></div><figure><img class="" src="../img/blockpage-en.webp" width="1440" height="860" alt="Pi-hole Plus's block page" loading="lazy"></figure></div></section>
+<section class="band berry" id="phone"><div class="wrap"><h2>All of it on your phone too</h2><p class="lead">The same interface, no app needed. Away from home, connect through Tailscale.</p><div class="phones"><figure><img class="" src="../img/mobile-dashboard-en.webp" width="520" height="1125" alt="Dashboard" loading="lazy"><figcaption>Dashboard</figcaption></figure><figure><img class="" src="../img/mobile-devices-en.webp" width="520" height="1125" alt="Devices" loading="lazy"><figcaption>Devices</figcaption></figure><figure><img class="" src="../img/mobile-ai-en.webp" width="520" height="1125" alt="AI assistant" loading="lazy"><figcaption>AI assistant</figcaption></figure><figure><img class="" src="../img/mobile-health-en.webp" width="520" height="1125" alt="Server health" loading="lazy"><figcaption>Server health</figcaption></figure></div></div></section>
+<section class="band" id="install"><div class="wrap">
+  <h2>Install</h2>
+  <p class="lead">You need a working <bdi class="nb">Pi-hole</bdi> 6 on Debian, Ubuntu, Raspberry Pi OS, Fedora, CentOS Stream or Alpine.</p>
+  <ol class="steps">
+    <li><h3>Run this on the server</h3><div class="cmd"><pre dir="ltr"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/dor2500/pihole-plus/main/install.sh | sudo bash</code></pre><button type="button" id="copy">Copy</button></div></li>
+    <li><h3>Log in as usual</h3><p>Open <bdi dir="ltr"><code>http://pi.hole/admin/</code></bdi> with the password you already have. The interface starts in Hebrew; press EN in the top bar for English.</p></li>
+    <li><h3>Choose what to turn on</h3><p>The nightly update, notifications, block page and YouTube are off until you turn them on.</p></li>
+  </ol>
+  <p class="more">Running <bdi class="nb">Pi-hole</bdi> in Docker? <a href="https://github.com/dor2500/pihole-plus#docker">Docker instructions</a>. To remove it completely: <bdi dir="ltr"><code>sudo /opt/pihole-plus/uninstall.sh</code></bdi></p>
+</div></section>
+<section class="band blush" id="privacy"><div class="wrap">
+  <h2>What leaves your home, and when</h2>
+  <p class="lead">Your data, settings and keys stay on your server. The project has no server of its own that collects anything. These are the times it contacts others:</p>
+  <table><thead><tr><th scope=col>What</th><th scope=col>Where to</th><th scope=col>What is sent</th><th scope=col>When</th></tr></thead><tbody><tr><td data-l="What">Updates</td><td data-l="Where to">GitHub</td><td data-l="What is sent">A check for a new version</td><td data-l="When">Always, every 6 hours</td></tr><tr><td data-l="What">AI assistant and insights</td><td data-l="Where to">The AI provider you chose, or a free public service if you didn't</td><td data-l="What is sent">Your question, names of sites and devices, addresses and numbers</td><td data-l="When">When you ask. With your own provider, also the dashboard insights</td></tr><tr><td data-l="What">Site check</td><td data-l="Where to">VirusTotal</td><td data-l="What is sent">The site's name, and the result there is public</td><td data-l="When">When you click, with your own key</td></tr><tr><td data-l="What">Phone notifications</td><td data-l="Where to">ntfy.sh</td><td data-l="What is sent">The text of the notification, device names included</td><td data-l="When">Only if you turned it on</td></tr></tbody></table>
+  <p class="more">Features you turn on also contact their own service, such as YouTube. This page itself loads nothing from other sites. <a href="https://github.com/dor2500/pihole-plus/blob/main/PRIVACY.md">The full privacy policy</a></p>
+</div></section>
+<section class="band" id="limits"><div class="wrap">
+  <h2>What it doesn't do</h2><dl class="cols"><div><dt>Ads inside Facebook and Instagram</dt><dd>They come from the same address as the posts, so blocking at the network level can't tell them apart.</dd></div><div><dt>The YouTube app on a phone</dt><dd>The cleaning works in the browser and on TVs, not in the app.</dd></div><div><dt>A device that goes around the home's DNS</dt><dd>A VPN, mobile data or “secure DNS” in the browser bypass <bdi class="nb">Pi-hole</bdi>. The security score spots a router that hands out another DNS.</dd></div><div><dt><bdi class="nb">Pi-hole</bdi> version 5</dt><dd><bdi class="nb">Pi-hole</bdi> 6 is required.</dd></div></dl>
+</div></section>
+</main>
+<footer class="wine"><div class="wrap">
+  <p>An independent project under the MIT license, not affiliated with <bdi class="nb">Pi-hole</bdi> LLC. <bdi class="nb">Pi-hole</bdi> is a registered trademark of <bdi class="nb">Pi-hole</bdi> LLC. The data in the screenshots is made up.</p>
+  <p class="foot"><a href="https://github.com/dor2500/pihole-plus">Source code</a><a href="https://github.com/dor2500/pihole-plus/releases">What's new</a><a href="https://github.com/dor2500/pihole-plus/issues">Report a problem</a><a href="https://github.com/dor2500/pihole-plus/blob/main/TERMS.md">Terms</a><a href="https://github.com/dor2500/pihole-plus/blob/main/PRIVACY.md">Privacy</a></p>
+</div></footer>
+<script type="application/json" id="rooms">{"tablet": "<li class=\"safe\"><bdi dir=\"ltr\">www.google.com<\/bdi><span>Opens with safe search<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">www.roblox.com<\/bdi><span>Homework mode, until 17:00<\/span><\/li><li class=\"ok\"><bdi dir=\"ltr\">en.wikipedia.org<\/bdi><span>Opens<\/span><\/li>", "tv": "<li class=\"ok\"><bdi dir=\"ltr\">www.netflix.com<\/bdi><span>Opens<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">ads.example-tv.com<\/bdi><span>Ads by the TV maker<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">log.example-tv.com<\/bdi><span>Reports what you watch<\/span><\/li>", "phone": "<li class=\"ok\"><bdi dir=\"ltr\">news.example.com<\/bdi><span>Opens<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">ads.example.net<\/bdi><span>An ad network<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">bank-login.example<\/bdi><span>A fake site<\/span><\/li>", "laptop": "<li class=\"ok\"><bdi dir=\"ltr\">mail.example.com<\/bdi><span>Opens<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">track.example.net<\/bdi><span>Follows you between sites<\/span><\/li><li class=\"ok\"><bdi dir=\"ltr\">shop.example.com<\/bdi><span>Opened for an hour, as you asked<\/span><\/li>"}</script>
+<script>
+{
+const rooms = JSON.parse(document.getElementById('rooms').textContent), scene = document.querySelector('.scene');
+const pick = (k) => {
+  document.getElementById('answers').innerHTML = rooms[k];
+  scene.querySelectorAll('.rooms button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.room === k));
+  scene.querySelectorAll('svg [data-room]').forEach((g) => g.classList.toggle('lit', g.dataset.room === k));
+  const n = (rooms[k].match(/class="no"/g) || []).length;
+  scene.querySelectorAll('.tag').forEach((t, i) => { t.classList.remove('fall'); t.getBoundingClientRect(); t.classList.toggle('fall', i < n); });
+};
+scene.addEventListener('click', (e) => { const r = e.target.closest('[data-room]'); if (r) pick(r.dataset.room); });
+pick('tablet');
+const copy = document.getElementById('copy');
+copy.addEventListener('click', async () => {
+  const code = document.getElementById('cmd');
+  try { await navigator.clipboard.writeText(code.textContent); copy.textContent = "Copied"; }
+  catch { getSelection().selectAllChildren(code); copy.textContent = "Selected. Press Ctrl+C"; }
+  setTimeout(() => { copy.textContent = "Copy"; }, 2500);
+});
+}
+</script>
+</body>
+</html>

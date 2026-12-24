@@ -5,6 +5,7 @@
     python demo/screenshots.py [--chrome PATH]
 """
 import argparse
+import html
 import os
 import shutil
 import subprocess
@@ -34,9 +35,18 @@ SHOTS = [
     ("certs-he", {"lang": "he", "open": "certs"}, 1440, 1100, 1),
     ("palette-en", {"lang": "en", "open": "palette", "ask": "block"}, 1440, 900, 1),
     ("power-en", {"lang": "en", "open": "power"}, 1440, 900, 1),
-    # Phone screenshots: headless Chrome cannot lay out below ~500px, take them with device emulation
-    # (DevTools device mode, 390x844) at the same URLs.
+    # closer, for the site
+    ("site-devices-he", {"lang": "he", "open": "devices"}, 940, 780, 2),
+    ("site-devices-en", {"lang": "en", "open": "devices"}, 940, 780, 2),
+    ("site-check-he", {"lang": "he", "open": "check", "domain": "ads.example-tv.com"}, 940, 780, 2),
+    ("site-check-en", {"lang": "en", "open": "check", "domain": "ads.example-tv.com"}, 940, 780, 2),
+    ("site-health-he", {"lang": "he", "open": "health", "show": ".pp-auto-upd"}, 940, 780, 2),
+    ("site-health-en", {"lang": "en", "open": "health", "show": ".pp-auto-upd"}, 940, 780, 2),
 ]
+# headless Chrome cannot lay out below ~500px, so a phone is a 390px frame in a wider page, cut out afterwards (needs Pillow)
+PHONE = [("mobile-dashboard-he", {"lang": "he"}), ("mobile-ai-he", {"lang": "he", "open": "ai", "ask": ASK_HE}), ("mobile-devices-he", {"lang": "he", "open": "devices"}),
+         ("mobile-health-he", {"lang": "he", "open": "health"}), ("mobile-dashboard-en", {"lang": "en"}), ("mobile-ai-en", {"lang": "en", "open": "ai", "ask": ASK_EN}),
+         ("mobile-devices-en", {"lang": "en", "open": "devices"}), ("mobile-health-en", {"lang": "en", "open": "health"})]
 
 
 def find_chrome(given):
@@ -47,6 +57,22 @@ def find_chrome(given):
     raise SystemExit("Chrome not found, pass --chrome")
 
 
+def shoot(chrome, url, out, w, h, scale):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as prof:
+        subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                        f"--user-data-dir={prof}", f"--window-size={w},{h}", f"--force-device-scale-factor={scale}",
+                        "--virtual-time-budget=9000", "--run-all-compositor-stages-before-draw",
+                        f"--screenshot={out}", url], check=True, capture_output=True, timeout=120)
+
+
+def phone(chrome, name, q):
+    from PIL import Image
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        png = os.path.join(tmp, "p.png")
+        shoot(chrome, BASE.replace("/admin/", "/phone") + "?" + urllib.parse.urlencode(q), png, 600, 844, 2)
+        Image.open(png).convert("RGB").crop((0, 0, 780, 1688)).save(os.path.join(OUT, name + ".jpg"), quality=86)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chrome")
@@ -54,16 +80,16 @@ def main():
     a = ap.parse_args()
     chrome = find_chrome(a.chrome)
     os.makedirs(OUT, exist_ok=True)
+    for name, q in PHONE:
+        if not a.only or a.only in name:
+            phone(chrome, name, q)
+            print("saved", name)
     for name, q, w, h, scale in SHOTS:
         if a.only and a.only not in name:
             continue
         url = BASE + "?" + urllib.parse.urlencode(q)
         out = os.path.abspath(os.path.join(OUT, name + ".png"))
-        with tempfile.TemporaryDirectory() as prof:
-            subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                            f"--user-data-dir={prof}", f"--window-size={w},{h}", f"--force-device-scale-factor={scale}",
-                            "--virtual-time-budget=9000", "--run-all-compositor-stages-before-draw",
-                            f"--screenshot={out}", url], check=True, capture_output=True, timeout=120)
+        shoot(chrome, url, out, w, h, scale)
         print("saved", os.path.relpath(out, os.path.join(HERE, "..")))
 
 

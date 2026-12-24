@@ -8,17 +8,30 @@ demo/data must contain capture.json (recorded pages + API answers) and admin/ (P
 URL parameters on page requests: lang=he|en, theme=dark|light, open=ai|check|devices|youtube|certs|health|settings, ask=<question>
 """
 import argparse
+import html as htmllib
 import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "..", "web")
-LANG = {"v": "he"}
+class Lang(threading.local):
+    """The language of the page that this request belongs to, so Hebrew and English windows can be open together."""
+    v = "he"
+
+    def __getitem__(self, _):
+        return self.v
+
+    def __setitem__(self, _, value):
+        self.v = value
+
+
+LANG = Lang()
 CERTS = {}  # state of the certificates screen while the demo runs
 
 
@@ -61,6 +74,7 @@ DEVICES_HE = ["טלוויזיה בסלון", "האייפון של אמא", "המ
               "שואב רובוטי", "רמקול במטבח", "מדפסת", "", "מחשב בעבודה"]
 
 
+SAFE = {}
 AUTO_UPDATE = {"on": True, "hour": 4, "reboot": True}
 
 
@@ -79,10 +93,10 @@ def plus_api(ep, body):
                 "temp": 41.0, "uptime": 21 * 86400 + 5 * 3600, "services": [{"unit": l, "label": l, "state": s} for l, s in svc],
                 "updates": {"count": 3, "checked": now - 3600, "packages": ["curl", "openssl", "tzdata"],
                             "job": {"running": False, "started": 0, "finished": 0, "ok": None}},
-                "pihole": {"update": False, "components": [{"name": "Pi-hole", "local": "v6.6", "remote": "v6.6", "update": False},
-                                                          {"name": "Web", "local": "v6.6.1", "remote": "v6.6.1", "update": False},
-                                                          {"name": "FTL", "local": "v6.9", "remote": "v6.9", "update": False}]},
-                "plus_version": "1.4.0",
+                "pihole": {"update": False, "components": [{"name": "Pi-hole", "local": "v6.7", "remote": "v6.7", "update": False},
+                                                          {"name": "Web", "local": "v6.6.2", "remote": "v6.6.2", "update": False},
+                                                          {"name": "FTL", "local": "v6.9.1", "remote": "v6.9.1", "update": False}]},
+                "plus_version": "1.20.0",
                 "reboot_required": False, "fail2ban_banned": 2,
                 "auto_update": dict(AUTO_UPDATE, available=True, minute=30, last=now - 9 * 3600, ok=True, running=False),
                 "autofix": {"enabled": True, "last_run": now - 240, "checks": [
@@ -129,7 +143,8 @@ def plus_api(ep, body):
                         "mac": "02:00:00:00:00:%02x" % (i + 1), "vendor": vendor, "last": now - (i * 400 if i < 6 else 7200),
                         "queries": q, "blocked": bool(blocked), "until": now + 1800 if blocked else 0,
                         "first": now - 3600 if i == 8 else now - 90 * 86400,
-                        "focus": {"until": now + 2700, "cats": ["social", "video", "games"]} if i == 4 else None})
+                        "focus": {"until": now + 2700, "cats": ["social", "video", "games"]} if i == 4 else None,
+                        "safe": SAFE.get(f"192.168.1.{last_ip}", ["search", "youtube"] if i == 3 else [])})
         out.sort(key=lambda x: (not x["blocked"], -x["last"]))
         return {"devices": out}
     if ep == "check_domain":
@@ -262,8 +277,8 @@ def plus_api(ep, body):
             {"domain": "www.roblox.com", "ip": "192.168.1.45", "name": "Kids tablet", "note": "צריך בשביל שיעורי בית" if he else "Need it for homework", "t": now - 240, "count": 2},
             {"domain": "tiktok.com", "ip": "192.168.1.52", "name": "Galaxy S24", "note": "", "t": now - 3600, "count": 1}]}
     if ep == "plus_update":
-        return {"current": "1.9.0", "latest": "1.9.1", "available": True, "running": False, "checked": int(time.time()) - 600,
-                "notes": ["Requests to open a site from the block page", "Faster block page"], "error": None}
+        return {"current": "1.20.0", "latest": "1.20.0", "available": False, "running": False, "checked": int(time.time()) - 600,
+                "notes": [], "error": None}
     if ep == "ratelimit":
         now = int(time.time())
         return {"limit": {"count": 3000, "interval": 60}, "relaxed": None, "clients": [{
@@ -280,6 +295,9 @@ def plus_api(ep, body):
     if ep == "maint":
         return {"updates": 27, "packages": [], "reboot_required": True, "reboot_pkgs": ["libc6", "linux-image-6.8.0-90-generic", "libstdc++6", "tailscale", "systemd"],
                 "dpkg_broken": False, "dpkg_audit": "", "busy": False, "uptime": 677000}
+    if ep == "safe_set":
+        SAFE[body.get("ip")] = body.get("kinds", [])
+        return {"status": "ok"}
     if ep == "auto_update_set":
         AUTO_UPDATE.update({k: v for k, v in body.items() if k in AUTO_UPDATE})
         return AUTO_UPDATE
@@ -307,6 +325,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def page_lang(self):
+        ref = urllib.parse.parse_qs(urllib.parse.urlparse(self.headers.get("Referer") or "").query)
+        LANG["v"] = ref.get("lang", ["he"])[0]
+
     def send_page(self, name, qs):
         html = self.cap["pages"][name]
         lang = qs.get("lang", ["he"])[0]
@@ -314,6 +336,8 @@ class Handler(SimpleHTTPRequestHandler):
         seed = ("<script>try{localStorage.setItem('pp_lang',%s);localStorage.setItem('pp_theme',%s);sessionStorage.clear();}catch(e){}</script>"
                 % (json.dumps(lang), json.dumps(qs.get("theme", ["dark"])[0])))
         after = "<style>.pp-sheet,.pp-overlay,.pp-toast{transition:none!important;animation:none!important}</style>"
+        if qs.get("show"):  # scrolls this element of the opened window to the middle
+            after += "<script>setInterval(function(){var e=document.querySelector(%s);if(e)e.scrollIntoView({block:'center'});},300)</script>" % json.dumps(qs["show"][0])
         if qs.get("open"):
             after += "<script>addEventListener('load',()=>setTimeout(()=>{location.hash='';var P=window.PiholePlus;var t=%s;" \
                      "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,youtube:P.openYouTube,filters:P.openFilters,sites:P.openSites,certs:P.openCerts,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
@@ -333,12 +357,20 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path != "/admin/plus/api":
             return self.send_error(404)
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.page_lang()
         self.send_json(plus_api(urllib.parse.parse_qs(u.query).get("ep", [""])[0], body))
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
         p = u.path
+        if p == "/phone":  # the interface in a phone-sized frame, for the screenshots
+            raw = f'<!DOCTYPE html><body style="margin:0"><iframe src="/admin/?{htmllib.escape(u.query)}" style="border:0;width:390px;height:844px"></iframe>'.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            return self.wfile.write(raw)
         if p in ("/", "/admin", "/admin/", "/admin/index"):
             return self.send_page("index", qs)
         pages = {"/admin/queries": "queries", "/admin/groups/lists": "lists", "/admin/network": "network",
@@ -356,6 +388,7 @@ class Handler(SimpleHTTPRequestHandler):
         if p in ("/__pp/pi.png", "/__pp/reason"):
             p = "/admin/img/logo.svg"
         if p == "/admin/plus/api":
+            self.page_lang()
             body = json.loads(qs.get("d", ["{}"])[0] or "{}")
             return self.send_json(plus_api(qs.get("ep", [""])[0], body))
         if p.startswith("/api/"):
@@ -388,6 +421,7 @@ def main():
     Handler.data_dir = a.data
     Handler.cap = load(a.data)
     print(f"demo on http://127.0.0.1:{a.port}/admin/", flush=True)
+    ThreadingHTTPServer.request_queue_size = 128  # several browsers at once
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 
 

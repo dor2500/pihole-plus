@@ -2,7 +2,7 @@
 
 **A modern look, an AI assistant and self-repair for the Pi-hole v6 web interface, with a full Hebrew (RTL) translation.**
 
-[עברית](README.he.md) · [Install](#install) · [Features](#features) · [AI providers](#ai-assistant-providers) · [Security](#security--privacy)
+[Website](https://dor2500.github.io/pihole-plus/en/) · [עברית](README.he.md) · [Install](#install) · [Features](#features) · [AI providers](#ai-assistant-providers) · [Security](#security--privacy)
 
 ![Dashboard (Hebrew, dark)](docs/screenshots/dashboard-he.png)
 
@@ -32,6 +32,7 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 - 🌐 **Internet status**: live ping and DNS speed with a graph, last-hour uptime, and a notification when the internet drops and comes back.
 - 🛡️ **Security score**: 0–100 for your network and server (blocking, lists, DNSSEC, updates, Fail2Ban, SSH, firewall…) with concrete tips.
 - 📡 **Live activity**: the latest requests on the network as they happen, with blocked ones highlighted.
+- 🧒 **Safe search, per device**: pick a child's device, and Google, Bing and DuckDuckGo always filter adult results on it; YouTube can be set to restricted mode too. Nothing is installed on the device and it can't be switched off there. Other search engines, a VPN or mobile data are not covered.
 - 📚 **Homework mode**: block only social media, video and/or games on one device for 30 min to 2 hours; everything else keeps working.
 - 🆕 **New device alerts**: a notification when an unknown device joins the network, and a "New" badge on it.
 - 📱 **Home devices**: every device on the network, with its maker and last activity. You can name devices and cut a device's internet for 30 minutes, an hour or until you say so; it reconnects automatically when the time is up.
@@ -40,7 +41,7 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 - 🔔 **Notifications**: a bell with every self-repair, bedtime and power event, plus a pop-up when something gets fixed.
 - ⌨️ **Quick search (Ctrl+K)**: jump to any tool or page, run an action, check a site or ask the AI from one box.
 - ❤️ **Server health**: CPU, memory, disk, temperature, running services and one-click system updates.
-- 📊 **Better dashboard**: a quick site check, pause buttons (5/30/60 minutes) and daily AI insights about your network.
+- 📊 **Better dashboard**: a quick site check, pause buttons (5/30/60 minutes) and daily AI insights about your network. Until you add a provider of your own, insights are written only when you click, because they send a summary of the day to a public AI service.
 
 | AI assistant | Diagnostics & self-repair | Why is it blocked? |
 |---|---|---|
@@ -143,7 +144,7 @@ In **auto** mode (the default) it tries the providers you added a key for first.
 - **Keys stay on the server:** AI keys are stored only in `/etc/pihole-plus/ai.json` (mode 600) and are never sent to the browser.
 - **What the AI provider sees:** when you ask the assistant something, the relevant network data (domain names, device names and addresses, statistics) is sent to the AI provider you chose. Some free tiers may use prompts to improve their models. If that's not OK for you, use a local *custom server*.
 - **Biometric login:** standard WebAuthn passkeys. The private key never leaves the phone. The server keeps only the public key (`/etc/pihole-plus/passkeys.json`), checks every signature and sign counter, and only then opens a normal Pi-hole session. The login check runs through a hook on Pi-hole's own login page and only answers to a valid signature.
-- **Confirmation for changes:** the assistant can't change anything by itself. Every change needs a click on *Confirm*. Automatic self-repair only does safe maintenance: restarting services, updating lists, cleaning caches and syncing the clock. It never reboots on its own.
+- **Confirmation for changes:** the assistant can't change anything by itself. Every change needs a click on *Confirm*. Automatic self-repair only does safe maintenance: restarting services, updating lists, cleaning caches and syncing the clock. The server restarts by itself only if you turned on the nightly update.
 
 ## How cutting a device off works
 
@@ -173,7 +174,10 @@ The `demo/` folder has a demo server that serves a recorded, anonymized Pi-hole 
 
 ```bash
 python demo/demo_server.py          # http://127.0.0.1:8799/admin/?lang=en&open=ai
-python demo/screenshots.py          # desktop screenshots with headless Chrome
+python demo/screenshots.py          # screenshots with headless Chrome
+python site/build.py                # the website, from site/ into docs/
+python tests/test_safe_search.py    # safe search, homework mode and YouTube rules
+python tests/test_auto_update.py    # the nightly update, step by step
 ```
 
 The demo data (`demo/data/`) is not in the repository because it contains Pi-hole's own web files. Record your own from a Pi-hole with an anonymizing capture script.

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi-hole Plus: ממשק בעברית ל-Pi-hole</title>
+<meta name="description" content="תוספת חינמית ל-Pi-hole 6: ממשק בעברית ובאנגלית, כללים לכל מכשיר, הסבר למה אתר חסום, עוזר AI ושרת שמתקן ומעדכן את עצמו.">
+<meta name="theme-color" content="#b80f3c">
+<link rel="canonical" href="https://dor2500.github.io/pihole-plus/">
+<link rel="alternate" hreflang="he" href="https://dor2500.github.io/pihole-plus/"><link rel="alternate" hreflang="en" href="https://dor2500.github.io/pihole-plus/en/">
+<meta property="og:type" content="website"><meta property="og:title" content="Pi-hole Plus: ממשק בעברית ל-Pi-hole"><meta property="og:description" content="תוספת חינמית ל-Pi-hole 6: ממשק בעברית ובאנגלית, כללים לכל מכשיר, הסבר למה אתר חסום, עוזר AI ושרת שמתקן ומעדכן את עצמו.">
+<meta property="og:url" content="https://dor2500.github.io/pihole-plus/"><meta property="og:image" content="https://dor2500.github.io/pihole-plus/screenshots/dashboard-he.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/karantina-700-hebrew.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">דלג לתוכן</a>
+<header class="top"><div class="wrap">
+  <a class="logo" href="#top" dir="ltr"><bdi class="nb">Pi-hole Plus</bdi></a>
+  <nav aria-label="ראשי"><a href="#kids">לילדים</a><a href="#why">למה חסום</a><a href="#server">השרת</a><a href="#privacy">פרטיות</a><a href="#install">התקנה</a></nav>
+  <span class="links"><a href="en/" lang="en" hreflang="en">English</a><a href="https://github.com/dor2500/pihole-plus">GitHub</a></span>
+</div></header>
+<main id="main">
+<section class="hero" id="top"><div class="wrap">
+  <div class="say">
+    <h1><bdi class="nb">Pi-hole</bdi> בעברית, שמסביר את עצמו</h1>
+    <p><bdi class="nb">Pi-hole</bdi> חוסם פרסומות ומעקב לכל הבית. <bdi class="nb">Pi-hole Plus</bdi> מתלבש על ההתקנה שכבר יש לך ומוסיף ממשק נוח, כללים לכל מכשיר ושרת שמתקן את עצמו.</p>
+    <p class="go"><a class="btn" href="#install">התקן</a><span>חינם, קוד פתוח. גרסה 1.20.0</span></p>
+  </div>
+  <div class="scene">
+    <svg viewBox="0 0 640 520" role="img" aria-label="Pi-hole Plus">
+  <defs>
+    <linearGradient id="wall" x1="0" x2="1"><stop offset="0" stop-color="#ffe3e8"/><stop offset="1" stop-color="#f7bcc8"/></linearGradient>
+    <clipPath id="pit"><path d="M0 0H640V400H452C452 470 408 512 344 512S236 470 236 400H0Z"/></clipPath>
+  </defs>
+  <path d="M0 400C60 372 110 392 170 380S520 372 640 392V520H0Z" fill="#7d0a2c"/>
+  <path d="M0 414H640V520H0Z" fill="#4a0620"/>
+  <!-- trees -->
+  <g fill="#1f6b45"><path d="M46 400C6 382 10 318 44 296C36 262 76 240 98 268C132 286 128 372 90 400Z"/><path d="M566 402C540 384 544 330 570 318C584 290 626 304 624 338C644 366 630 394 604 402Z"/></g>
+  <g fill="#2f8f5d"><path d="M46 400C22 372 26 326 50 304C48 284 66 262 86 264C60 292 74 350 60 400Z"/><path d="M566 402C552 374 558 338 578 322C588 306 604 304 612 312C588 330 594 372 580 402Z"/></g>
+  <path d="M70 402V340M592 404V350" stroke="#4a0620" stroke-width="7" stroke-linecap="round"/>
+  <!-- house -->
+  <path d="M430 40h34v66h-34z" fill="#7d0a2c"/><path d="M424 34h46v14h-46z" fill="#4a0620"/>
+  <path d="M320 14L556 152H84Z" fill="#4a0620"/><path d="M320 14L556 152H506L300 26Z" fill="#6b0a2c"/>
+  <path d="M116 146H524V404H116Z" fill="url(#wall)"/>
+  <g class="room" data-room="tablet"><path class="bg" d="M130 158H313V272H130Z"/>
+    <path d="M146 236h112v36H146z" fill="#2f8f5d"/><path d="M146 224c0-12 28-12 28 0v14h-28z" fill="#fff"/><path d="M174 236h84v14h-84z" fill="#1f6b45"/>
+    <g transform="rotate(-8 262 212)"><rect x="232" y="188" width="62" height="44" rx="6" fill="#2a0614"/><rect class="scr" x="237" y="193" width="52" height="34" rx="2"/></g>
+    <path d="M150 172l12 9 12-9 12 9 12-9 12 9 12-9" fill="none" stroke="#b80f3c" stroke-width="3"/></g>
+  <g class="room" data-room="laptop"><path class="bg" d="M327 158H510V272H327Z"/>
+    <path d="M346 236H494V244H346ZM354 244h8v28h-8zM478 244h8v28h-8z" fill="#7a3b1c"/>
+    <rect x="386" y="190" width="70" height="46" rx="4" fill="#2a0614"/><rect class="scr" x="391" y="195" width="60" height="36"/><path d="M374 234h94v5h-94z" fill="#5b1430"/>
+    <path d="M340 176h34v6h-34z" fill="#7a3b1c"/><path d="M343 160h6v16h-6zM351 164h5v12h-5zM358 160h8v16h-8z" fill="#b80f3c"/></g>
+  <g class="room" data-room="tv"><path class="bg" d="M130 286H313V400H130Z"/>
+    <rect x="166" y="300" width="112" height="64" rx="4" fill="#2a0614"/><rect class="scr" x="171" y="305" width="102" height="54"/>
+    <path d="M150 376H296V392H150ZM160 392h8v8h-8zM278 392h8v8h-8z" fill="#7a3b1c"/><path d="M214 364h16v12h-16z" fill="#2a0614"/></g>
+  <g class="room" data-room="phone"><path class="bg" d="M327 286H510V400H327Z"/>
+    <path d="M344 346c0-22 26-22 28-6h72c4-16 28-16 28 6v44H344z" fill="#b80f3c"/><path d="M364 354h88v20h-88z" fill="#8f0b2f"/>
+    <g transform="rotate(10 410 334)"><rect x="396" y="308" width="28" height="50" rx="5" fill="#2a0614"/><rect class="scr" x="399" y="313" width="22" height="38" rx="1"/></g>
+    <path d="M490 306v84" stroke="#2a0614" stroke-width="4"/><path d="M474 318l8-20h16l8 20z" fill="#ffc94d"/></g>
+  <path d="M313 158h14V400h-14zM130 272H510v14H130z" fill="#d98a9c"/><path d="M106 398H534V408H106Z" fill="#2a0614"/>
+  <!-- the hole under the house, where the blocked things land -->
+  <path d="M236 408C236 470 280 512 344 512S452 470 452 408Z" fill="#16020a"/><path d="M236 408C236 470 280 512 344 512C296 500 262 462 262 408Z" fill="#2f0415"/>
+  <g clip-path="url(#pit)">
+    <g class="tag"><path d="M284 446h74l14 17-14 17h-74z" fill="#ffc94d"/><circle cx="357" cy="463" r="4" fill="#16020a"/><path d="M296 457h42M296 468h28" stroke="#7a3b1c" stroke-width="4" stroke-linecap="round"/></g>
+    <g class="tag"><g transform="rotate(16 372 462)"><path d="M334 444h70v34h-70z" fill="#ff8fa6"/><circle cx="352" cy="461" r="8" fill="#8f0b2f"/><path d="M368 455h26M368 466h18" stroke="#8f0b2f" stroke-width="4" stroke-linecap="round"/></g></g>
+  </g>
+</svg>
+
+    <div class="ask">
+      <div class="rooms" role="group" aria-label="בחר מכשיר"><button type="button" data-room="tablet" aria-pressed="true">הטאבלט של הילדים</button><button type="button" data-room="tv" aria-pressed="false">הטלוויזיה בסלון</button><button type="button" data-room="phone" aria-pressed="false">הטלפון של אמא</button><button type="button" data-room="laptop" aria-pressed="false">המחשב של אבא</button></div>
+      <ul id="answers" aria-live="polite"><li class="safe"><bdi dir="ltr">www.google.com</bdi><span>נפתח בחיפוש בטוח</span></li><li class="no"><bdi dir="ltr">www.roblox.com</bdi><span>מצב שיעורים, עד 17:00</span></li><li class="ok"><bdi dir="ltr">he.wikipedia.org</bdi><span>נפתח</span></li></ul>
+      <p class="note">דוגמה. בחר מכשיר כדי לראות מה הוא ביקש.</p>
+    </div>
+  </div>
+</div></section>
+<section class="band blush" id="kids"><div class="wrap duo"><div><h2>כללים לכל מכשיר, לא לכל הבית</h2><p class="lead">בוחרים את הטאבלט של הילדים, והמחשב שלך ממשיך כרגיל. שום דבר לא מותקן על המכשיר עצמו.</p><dl><div><dt>חיפוש בטוח</dt><dd>Google, Bing ו-DuckDuckGo מסננים תוצאות למבוגרים, ואפשר להגביל גם את יוטיוב. אי אפשר לכבות את זה מהמכשיר.</dd></div><div><dt>זמן שינה</dt><dd>האינטרנט של המכשיר נכבה בשעה שקבעת וחוזר בבוקר.</dd></div><div><dt>מצב שיעורים</dt><dd>רשתות חברתיות, וידאו ומשחקים נסגרים לחצי שעה עד שעתיים. כל השאר עובד.</dd></div><div><dt>מה הוא עושה?</dt><dd>לאן המכשיר פנה ביממה האחרונה, מה נחסם ומתי הוא היה פעיל.</dd></div></dl></div><figure><img class="" src="img/site-devices-he.webp" width="1440" height="1195" alt="מסך המכשירים בבית עם כפתורי ניתוק, מצב שיעורים וחיפוש בטוח" loading="lazy"></figure></div></section>
+<section class="band " id="why"><div class="wrap duo"><div><h2>אתר לא נפתח? תקבל סיבה</h2><p class="lead">כותבים כתובת, ו-<bdi class="nb">Pi-hole Plus</bdi> בודק מה באמת קורה לה עכשיו, לכל מכשיר.</p><dl><div><dt>למה זה חסום</dt><dd>הקטגוריה והרשימה או הכלל שהחליטו, במילים פשוטות.</dd></div><div><dt>פתיחה לזמן קצר</dt><dd>עשר דקות או שעה, ואז הכול חוזר לבד למה שהיה.</dd></div><div><dt>בקשה ממסך החסימה</dt><dd>מי שנחסם כותב לך למה הוא צריך את האתר, ואתה מאשר בלחיצה.</dd></div><div><dt>שאלה לעוזר ה-AI</dt><dd>”מה חריג היום?“ הוא בודק את הנתונים שלך לפני שהוא עונה, ומשנה משהו רק אחרי שאישרת.</dd></div></dl></div><figure><img class="" src="img/site-check-he.webp" width="1440" height="1195" alt="תוצאה של בדיקת אתר חסום עם הסיבה" loading="lazy"></figure></div></section>
+<section class="band wine" id="server"><div class="wrap duo"><div><h2>השרת דואג לעצמו</h2><p class="lead">כל עשר דקות הוא בודק שהכול עובד, ומתקן את מה שבטוח לתקן לבד.</p><dl><div><dt>עדכון אוטומטי בלילה</dt><dd>גיבוי, ואז המערכת, <bdi class="nb">Pi-hole</bdi> ו-<bdi class="nb">Pi-hole Plus</bdi>. הפעלה מחדש רק כשעדכון דורש. כבוי עד שתפעיל.</dd></div><div><dt>גיבוי כל יום</dt><dd>14 הגיבויים האחרונים נשמרים, והשחזור בלחיצה אחת.</dd></div><div><dt>התראות לטלפון</dt><dd>מכשיר חדש ברשת, אינטרנט שנפל או תיקון שבוצע, דרך האפליקציה החינמית ntfy.</dd></div><div><dt>כניסה עם טביעת אצבע</dt><dd>נכנסים מהטלפון עם טביעת אצבע או זיהוי פנים במקום סיסמה.</dd></div></dl></div><figure><img class="" src="img/site-health-he.webp" width="1440" height="1195" alt="מסך בריאות השרת" loading="lazy"></figure></div></section>
+<section class="band " id="ads"><div class="wrap duo"><div><h2>גם הפרסומות ש-<bdi class="nb">Pi-hole</bdi> לבדו לא תופס</h2><p class="lead">חלק מהפרסומות מגיעות מאותה כתובת כמו התוכן. בשביל אלה יש כלים נפרדים, שמפעילים רק אם רוצים.</p><dl><div><dt>יוטיוב בטלוויזיה</dt><dd>השרת משתיק פרסומות, לוחץ על ”דלג“ ומדלג על קטעי חסות. פרסומת שאי אפשר לדלג עליה תרוץ בלי קול.</dd></div><div><dt>יוטיוב בדפדפן</dt><dd>בלי תוסף, רק במכשירים שבחרת ושהתקנת בהם את תעודת הבית.</dd></div><div><dt>בדיקת חסימה</dt><dd>מראה ממה כל קבוצת מכשירים באמת מוגנת, וסוגר פער בלחיצה.</dd></div><div><dt>תמיכה באתר</dt><dd>אפשר להשאיר פרסומות באתר שחשוב לך, רק בזמן שמישהו גולש בו.</dd></div></dl></div><figure><img class="" src="img/blockpage-he.webp" width="1440" height="860" alt="מסך החסימה של Pi-hole Plus" loading="lazy"></figure></div></section>
+<section class="band berry" id="phone"><div class="wrap"><h2>הכול גם מהטלפון</h2><p class="lead">אותו ממשק, בלי אפליקציה. מחוץ לבית אפשר להיכנס דרך Tailscale.</p><div class="phones"><figure><img class="" src="img/mobile-dashboard-he.webp" width="520" height="1125" alt="לוח הבקרה" loading="lazy"><figcaption>לוח הבקרה</figcaption></figure><figure><img class="" src="img/mobile-devices-he.webp" width="520" height="1125" alt="מכשירים" loading="lazy"><figcaption>מכשירים</figcaption></figure><figure><img class="" src="img/mobile-ai-he.webp" width="520" height="1125" alt="עוזר AI" loading="lazy"><figcaption>עוזר AI</figcaption></figure><figure><img class="" src="img/mobile-health-he.webp" width="520" height="1125" alt="בריאות השרת" loading="lazy"><figcaption>בריאות השרת</figcaption></figure></div></div></section>
+<section class="band" id="install"><div class="wrap">
+  <h2>התקנה</h2>
+  <p class="lead">צריך <bdi class="nb">Pi-hole</bdi> 6 שכבר עובד, על Debian, Ubuntu, Raspberry Pi OS, Fedora, CentOS Stream או Alpine.</p>
+  <ol class="steps">
+    <li><h3>הרץ את הפקודה בשרת</h3><div class="cmd"><pre dir="ltr"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/dor2500/pihole-plus/main/install.sh | sudo bash</code></pre><button type="button" id="copy">העתק</button></div></li>
+    <li><h3>היכנס כרגיל</h3><p>פתח את <bdi dir="ltr"><code>http://pi.hole/admin/</code></bdi> עם הסיסמה שיש לך. הממשק נפתח בעברית, ומחליפים שפה בסרגל העליון.</p></li>
+    <li><h3>בחר מה להפעיל</h3><p>עדכון לילי, התראות, מסך חסימה ויוטיוב כבויים עד שתפעיל אותם.</p></li>
+  </ol>
+  <p class="more">רץ אצלך ב-Docker? <a href="https://github.com/dor2500/pihole-plus/blob/main/README.he.md#docker">הוראות ל-Docker</a>. להסרה מלאה: <bdi dir="ltr"><code>sudo /opt/pihole-plus/uninstall.sh</code></bdi></p>
+</div></section>
+<section class="band blush" id="privacy"><div class="wrap">
+  <h2>מה יוצא מהבית, ומתי</h2>
+  <p class="lead">הנתונים, ההגדרות והמפתחות נשמרים בשרת שלך. אין לפרויקט שרת משלו שאוסף מידע. אלה הפניות החוצה:</p>
+  <table><thead><tr><th scope=col>מה</th><th scope=col>לאן</th><th scope=col>מה נשלח</th><th scope=col>מתי</th></tr></thead><tbody><tr><td data-l="מה">עדכונים</td><td data-l="לאן">GitHub</td><td data-l="מה נשלח">בדיקה אם יש גרסה חדשה</td><td data-l="מתי">תמיד, כל 6 שעות</td></tr><tr><td data-l="מה">עוזר AI ותובנות</td><td data-l="לאן">ספק ה-AI שבחרת, או שירות ציבורי חינמי אם לא בחרת</td><td data-l="מה נשלח">השאלה, שמות אתרים ומכשירים, כתובות ומספרים</td><td data-l="מתי">כשאתה שואל. עם ספק משלך, גם התובנות בלוח הבקרה</td></tr><tr><td data-l="מה">בדיקת אתר</td><td data-l="לאן">VirusTotal</td><td data-l="מה נשלח">שם האתר, והתוצאה שם ציבורית</td><td data-l="מתי">כשאתה לוחץ, עם מפתח משלך</td></tr><tr><td data-l="מה">התראות לטלפון</td><td data-l="לאן">ntfy.sh</td><td data-l="מה נשלח">נוסח ההתראה, כולל שמות מכשירים</td><td data-l="מתי">רק אם הפעלת</td></tr></tbody></table>
+  <p class="more">תכונות שמפעילים לבד פונות גם לשירות שלהן, למשל YouTube. הדף הזה עצמו לא טוען כלום מאתרים אחרים. <a href="https://github.com/dor2500/pihole-plus/blob/main/PRIVACY.md">מדיניות הפרטיות המלאה</a></p>
+</div></section>
+<section class="band" id="limits"><div class="wrap">
+  <h2>מה הוא לא עושה</h2><dl class="cols"><div><dt>פרסומות בתוך פייסבוק ואינסטגרם</dt><dd>הן מגיעות מאותה כתובת כמו הפוסטים, ולכן חסימה ברמת הרשת לא יכולה להפריד ביניהם.</dd></div><div><dt>אפליקציית יוטיוב בטלפון</dt><dd>הניקוי עובד בדפדפן ובטלוויזיות, לא באפליקציה.</dd></div><div><dt>מכשיר שעוקף את ה-DNS של הבית</dt><dd>VPN, גלישה סלולרית או ”DNS מאובטח“ בדפדפן עוקפים את <bdi class="nb">Pi-hole</bdi>. ציון האבטחה מזהה נתב שמחלק DNS נוסף.</dd></div><div><dt><bdi class="nb">Pi-hole</bdi> גרסה 5</dt><dd>צריך <bdi class="nb">Pi-hole</bdi> 6.</dd></div></dl>
+</div></section>
+</main>
+<footer class="wine"><div class="wrap">
+  <p>פרויקט עצמאי ברישיון MIT, לא קשור ל-<bdi class="nb">Pi-hole</bdi> LLC. <bdi class="nb">Pi-hole</bdi> הוא סימן מסחרי רשום של <bdi class="nb">Pi-hole</bdi> LLC. הנתונים בצילומי המסך מומצאים.</p>
+  <p class="foot"><a href="https://github.com/dor2500/pihole-plus">קוד המקור</a><a href="https://github.com/dor2500/pihole-plus/releases">מה חדש</a><a href="https://github.com/dor2500/pihole-plus/issues">דיווח על תקלה</a><a href="https://github.com/dor2500/pihole-plus/blob/main/TERMS.md">תנאי שימוש</a><a href="https://github.com/dor2500/pihole-plus/blob/main/PRIVACY.md">פרטיות</a></p>
+</div></footer>
+<script type="application/json" id="rooms">{"tablet": "<li class=\"safe\"><bdi dir=\"ltr\">www.google.com<\/bdi><span>נפתח בחיפוש בטוח<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">www.roblox.com<\/bdi><span>מצב שיעורים, עד 17:00<\/span><\/li><li class=\"ok\"><bdi dir=\"ltr\">he.wikipedia.org<\/bdi><span>נפתח<\/span><\/li>", "tv": "<li class=\"ok\"><bdi dir=\"ltr\">www.netflix.com<\/bdi><span>נפתח<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">ads.example-tv.com<\/bdi><span>פרסומות של יצרן הטלוויזיה<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">log.example-tv.com<\/bdi><span>מדווח מה רואים בבית<\/span><\/li>", "phone": "<li class=\"ok\"><bdi dir=\"ltr\">news.example.com<\/bdi><span>נפתח<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">ads.example.net<\/bdi><span>רשת פרסום<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">bank-login.example<\/bdi><span>אתר מתחזה<\/span><\/li>", "laptop": "<li class=\"ok\"><bdi dir=\"ltr\">mail.example.com<\/bdi><span>נפתח<\/span><\/li><li class=\"no\"><bdi dir=\"ltr\">track.example.net<\/bdi><span>מעקב בין אתרים<\/span><\/li><li class=\"ok\"><bdi dir=\"ltr\">shop.example.com<\/bdi><span>נפתח לשעה, לבקשתך<\/span><\/li>"}</script>
+<script>
+{
+const rooms = JSON.parse(document.getElementById('rooms').textContent), scene = document.querySelector('.scene');
+const pick = (k) => {
+  document.getElementById('answers').innerHTML = rooms[k];
+  scene.querySelectorAll('.rooms button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.room === k));
+  scene.querySelectorAll('svg [data-room]').forEach((g) => g.classList.toggle('lit', g.dataset.room === k));
+  const n = (rooms[k].match(/class="no"/g) || []).length;
+  scene.querySelectorAll('.tag').forEach((t, i) => { t.classList.remove('fall'); t.getBoundingClientRect(); t.classList.toggle('fall', i < n); });
+};
+scene.addEventListener('click', (e) => { const r = e.target.closest('[data-room]'); if (r) pick(r.dataset.room); });
+pick('tablet');
+const copy = document.getElementById('copy');
+copy.addEventListener('click', async () => {
+  const code = document.getElementById('cmd');
+  try { await navigator.clipboard.writeText(code.textContent); copy.textContent = "הועתק"; }
+  catch { getSelection().selectAllChildren(code); copy.textContent = "סומן. לחץ Ctrl+C"; }
+  setTimeout(() => { copy.textContent = "העתק"; }, 2500);
+});
+}
+</script>
+</body>
+</html>

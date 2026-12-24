@@ -1,0 +1,38 @@
+<svg viewBox="0 0 640 520" role="img" aria-label="Pi-hole Plus">
+  <defs>
+    <linearGradient id="wall" x1="0" x2="1"><stop offset="0" stop-color="#ffe3e8"/><stop offset="1" stop-color="#f7bcc8"/></linearGradient>
+    <clipPath id="pit"><path d="M0 0H640V400H452C452 470 408 512 344 512S236 470 236 400H0Z"/></clipPath>
+  </defs>
+  <path d="M0 400C60 372 110 392 170 380S520 372 640 392V520H0Z" fill="#7d0a2c"/>
+  <path d="M0 414H640V520H0Z" fill="#4a0620"/>
+  <!-- trees -->
+  <g fill="#1f6b45"><path d="M46 400C6 382 10 318 44 296C36 262 76 240 98 268C132 286 128 372 90 400Z"/><path d="M566 402C540 384 544 330 570 318C584 290 626 304 624 338C644 366 630 394 604 402Z"/></g>
+  <g fill="#2f8f5d"><path d="M46 400C22 372 26 326 50 304C48 284 66 262 86 264C60 292 74 350 60 400Z"/><path d="M566 402C552 374 558 338 578 322C588 306 604 304 612 312C588 330 594 372 580 402Z"/></g>
+  <path d="M70 402V340M592 404V350" stroke="#4a0620" stroke-width="7" stroke-linecap="round"/>
+  <!-- house -->
+  <path d="M430 40h34v66h-34z" fill="#7d0a2c"/><path d="M424 34h46v14h-46z" fill="#4a0620"/>
+  <path d="M320 14L556 152H84Z" fill="#4a0620"/><path d="M320 14L556 152H506L300 26Z" fill="#6b0a2c"/>
+  <path d="M116 146H524V404H116Z" fill="url(#wall)"/>
+  <g class="room" data-room="tablet"><path class="bg" d="M130 158H313V272H130Z"/>
+    <path d="M146 236h112v36H146z" fill="#2f8f5d"/><path d="M146 224c0-12 28-12 28 0v14h-28z" fill="#fff"/><path d="M174 236h84v14h-84z" fill="#1f6b45"/>
+    <g transform="rotate(-8 262 212)"><rect x="232" y="188" width="62" height="44" rx="6" fill="#2a0614"/><rect class="scr" x="237" y="193" width="52" height="34" rx="2"/></g>
+    <path d="M150 172l12 9 12-9 12 9 12-9 12 9 12-9" fill="none" stroke="#b80f3c" stroke-width="3"/></g>
+  <g class="room" data-room="laptop"><path class="bg" d="M327 158H510V272H327Z"/>
+    <path d="M346 236H494V244H346ZM354 244h8v28h-8zM478 244h8v28h-8z" fill="#7a3b1c"/>
+    <rect x="386" y="190" width="70" height="46" rx="4" fill="#2a0614"/><rect class="scr" x="391" y="195" width="60" height="36"/><path d="M374 234h94v5h-94z" fill="#5b1430"/>
+    <path d="M340 176h34v6h-34z" fill="#7a3b1c"/><path d="M343 160h6v16h-6zM351 164h5v12h-5zM358 160h8v16h-8z" fill="#b80f3c"/></g>
+  <g class="room" data-room="tv"><path class="bg" d="M130 286H313V400H130Z"/>
+    <rect x="166" y="300" width="112" height="64" rx="4" fill="#2a0614"/><rect class="scr" x="171" y="305" width="102" height="54"/>
+    <path d="M150 376H296V392H150ZM160 392h8v8h-8zM278 392h8v8h-8z" fill="#7a3b1c"/><path d="M214 364h16v12h-16z" fill="#2a0614"/></g>
+  <g class="room" data-room="phone"><path class="bg" d="M327 286H510V400H327Z"/>
+    <path d="M344 346c0-22 26-22 28-6h72c4-16 28-16 28 6v44H344z" fill="#b80f3c"/><path d="M364 354h88v20h-88z" fill="#8f0b2f"/>
+    <g transform="rotate(10 410 334)"><rect x="396" y="308" width="28" height="50" rx="5" fill="#2a0614"/><rect class="scr" x="399" y="313" width="22" height="38" rx="1"/></g>
+    <path d="M490 306v84" stroke="#2a0614" stroke-width="4"/><path d="M474 318l8-20h16l8 20z" fill="#ffc94d"/></g>
+  <path d="M313 158h14V400h-14zM130 272H510v14H130z" fill="#d98a9c"/><path d="M106 398H534V408H106Z" fill="#2a0614"/>
+  <!-- the hole under the house, where the blocked things land -->
+  <path d="M236 408C236 470 280 512 344 512S452 470 452 408Z" fill="#16020a"/><path d="M236 408C236 470 280 512 344 512C296 500 262 462 262 408Z" fill="#2f0415"/>
+  <g clip-path="url(#pit)">
+    <g class="tag"><path d="M284 446h74l14 17-14 17h-74z" fill="#ffc94d"/><circle cx="357" cy="463" r="4" fill="#16020a"/><path d="M296 457h42M296 468h28" stroke="#7a3b1c" stroke-width="4" stroke-linecap="round"/></g>
+    <g class="tag"><g transform="rotate(16 372 462)"><path d="M334 444h70v34h-70z" fill="#ff8fa6"/><circle cx="352" cy="461" r="8" fill="#8f0b2f"/><path d="M368 455h26M368 466h18" stroke="#8f0b2f" stroke-width="4" stroke-linecap="round"/></g></g>
+  </g>
+</svg>

@@ -362,6 +362,7 @@ html.pp-he .pp-send i { transform: scaleX(-1); }
 .pp-dev { background: var(--pp-surface); border: 1px solid var(--pp-border); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color .15s; }
 .pp-dev:hover { border-color: var(--pp-border-2); }
 .pp-dev-blocked { border-color: rgba(239, 68, 68, .45); background: linear-gradient(180deg, rgba(239, 68, 68, .07), transparent), var(--pp-surface); }
+.pp-devices > .pp-row + p { margin: 12px 0 14px; }
 .pp-dev-top { display: flex; gap: 10px; align-items: center; }
 .pp-dev-icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--pp-hover); color: var(--pp-accent); font-size: 17px; flex: none; }
 .pp-dev-id { flex: 1; min-width: 0; }
@@ -396,6 +397,8 @@ html.pp-theme-light .pp-st-bad, html.pp-theme-light .pp-verdict.pp-bad, html.pp-
 .pp-maint { display: flex; flex-direction: column; gap: 8px; }
 .pp-maint-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--pp-surface); border: 1px solid var(--pp-border); border-radius: 14px; padding: 12px 14px; flex-wrap: wrap; }
 .pp-maint-row b { display: block; }
+.pp-safe-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.pp-safe-row b, .pp-safe-row small { display: block; }
 .pp-auto-upd > div:first-child { flex: 1; min-width: 200px; }
 .pp-auto-more { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; border-top: 1px solid var(--pp-border); padding-top: 10px; }
 .pp-auto-more select { width: auto; display: inline-block; }

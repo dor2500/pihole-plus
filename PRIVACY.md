@@ -23,6 +23,7 @@ dor2500 לא מפעיל שרת שאוסף מידע דרך הפרויקט, ולא
 - **ספק הבינה המלאכותית שבחרת**: מקבל את הטקסט, ההקלטה או הקבצים שביקשת לעבד, דרך המפתח או החשבון שלך.
 - **YouTube**: סרטונים או מוזיקה שביקשת; חלים עליו תנאי Google.
 - **ntfy.sh**: התראות, אם הפעלת אותן.
+- **VirusTotal**: שם האתר שביקשת לבדוק, דרך המפתח שלך; התוצאה שם גלויה לכולם.
 - **GitHub**: הורדות, התקנה, בדיקת עדכונים; GitHub רואה את כתובת ה-IP שלך.
 
 ### הרשאות
@@ -58,6 +59,7 @@ The project may contact these services, depending on the features you use. Their
 - **The AI provider you choose**: receives the text, audio or files you ask it to process, through your own key or account.
 - **YouTube**: videos or music you request; Google's terms apply.
 - **ntfy.sh**: notifications, if you turn them on.
+- **VirusTotal**: the name of a site you ask to check, through your own key; the result there is public.
 - **GitHub**: downloads, installation, update checks; GitHub sees your IP address.
 
 ### Permissions

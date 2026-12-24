@@ -89,11 +89,11 @@
     setTimeout(() => t.classList.add("pp-out"), 3800);
     setTimeout(() => t.remove(), 4300);
   }
-  function confirmBox(title, text, okLabel, danger) {
+  function confirmBox(title, text, okLabel, danger, info) {
     return new Promise((resolve) => {
       const o = el(`<div class="pp-overlay pp-confirm-overlay"><div class="pp-confirm" role="alertdialog" aria-modal="true">
         <h4>${esc(title)}</h4><p>${esc(text)}</p>
-        <div class="pp-row-end"><button class="pp-btn pp-btn-ghost" data-v="0">${T("ביטול", "Cancel")}</button>
+        <div class="pp-row-end">${info ? "" : `<button class="pp-btn pp-btn-ghost" data-v="0">${T("ביטול", "Cancel")}</button>`}
         <button class="pp-btn ${danger ? "pp-btn-danger" : "pp-btn-primary"}" data-v="1">${esc(okLabel || T("אישור", "OK"))}</button></div></div></div>`);
       const done = (v) => { o.remove(); document.removeEventListener("keydown", onKey, true); resolve(v); };
       const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
@@ -591,6 +591,10 @@
           ib.innerHTML = `<p class="pp-muted">${T("חבר את עוזר ה-AI (חינם) כדי לקבל כאן תובנות יומיות על הרשת.", "Connect the free AI assistant to get daily insights here.")}</p>
           <button class="pp-btn pp-btn-primary pp-btn-sm" data-setup>${T("חבר AI בחינם", "Connect AI for free")}</button>`;
           ib.querySelector("[data-setup]").addEventListener("click", openSettings);
+        } else if (r.ask) {
+          ib.innerHTML = `<p class="pp-muted">${T("לחיצה תשלח סיכום של היום (אתרים, שמות מכשירים ומספרים) לשירות AI ציבורי וחינמי. בלי לחיצה לא נשלח כלום.", "One click sends today's summary (sites, device names and numbers) to a free public AI service. Nothing is sent without it.")}</p>
+          <button class="pp-btn pp-btn-primary pp-btn-sm" data-ask>${T("כתוב תובנות", "Write insights")}</button>`;
+          ib.querySelector("[data-ask]").addEventListener("click", () => loadInsight(true));
         } else ib.innerHTML = md(r.text || "") + (r.at ? `<div class="pp-insight-foot">${T("נכתב", "Written")} ${ago(r.at)} · ${T("המספרים החיים בשורת המצב", "live numbers in the status bar")}</div>` : "");
       } catch (err) { ib.innerHTML = `<p class="pp-muted">${esc(err.message)}</p>`; }
     };
@@ -1325,6 +1329,7 @@
           <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
           <div class="pp-dev-meta"><span dir="ltr">${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
           ${d.focus ? `<div class="pp-sched-chip on pp-focus-chip"><i class="fa-solid fa-book-open"></i> ${T("מצב שיעורים עד", "Homework mode until")} <span dir="ltr">${new Date(d.focus.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span> · ${esc(catText(d.focus.cats))}</div>` : ""}
+          ${(d.safe || []).length ? `<div class="pp-sched-chip on"><i class="fa-solid fa-child-reaching"></i> ${d.safe.map((k) => k === "youtube" ? T("יוטיוב מוגבל", "Restricted YouTube") : T("חיפוש בטוח", "Safe search")).join(" · ")}</div>` : ""}
           ${schedOf(d) ? `<div class="pp-sched-chip ${schedOf(d).active ? "on" : ""}"><i class="fa-solid fa-moon"></i> ${T("זמן שינה", "Bedtime")} <span dir="ltr">${esc(schedOf(d).start)}–${esc(schedOf(d).end)}</span> · ${esc(daysText(schedOf(d).days))}${schedOf(d).active ? " · " + T("פעיל עכשיו", "on now") : ""}</div>` : ""}
           <div class="pp-dev-actions"></div><div class="pp-sched-edit"></div></div>`);
         card.querySelector(".pp-rename").addEventListener("click", () => {
@@ -1364,6 +1369,11 @@
             ed.appendChild(focusForm(d));
           });
           acts.appendChild(fb);
+        }
+        if (!d.blocked && !d.focus) {
+          const ss = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-child-reaching"></i> ${T("חיפוש בטוח", "Safe search")}</button>`);
+          ss.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(safeForm(d)); });
+          acts.appendChild(ss);
         }
         const sb = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-moon"></i> ${schedOf(d) ? T("ערוך זמן שינה", "Edit bedtime") : T("זמן שינה", "Bedtime")}</button>`);
         sb.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(schedForm(d)); });
@@ -1408,6 +1418,23 @@
       });
       const del = f.querySelector("[data-del]");
       if (del) del.addEventListener("click", async () => { try { scheds = (await api("schedule_delete", { id: schedOf(d).id })).schedules; toast(T("נמחק", "Deleted"), "ok"); load(); } catch (e) { toast(e.message, "err"); } });
+      return f;
+    }
+    // ---- safe search: adult results are filtered by the search engine itself, on this device only
+    function safeForm(d) {
+      const on = d.safe || [];
+      const row = (k, name, sub) => `<label class="pp-switch pp-safe-row"><input type="checkbox" data-k="${k}" ${on.includes(k) ? "checked" : ""}><span></span> <div><b>${name}</b><small class="pp-muted">${sub}</small></div></label>`;
+      const f = el(`<div class="pp-sched-form">
+        ${row("search", T("חיפוש בטוח", "Safe search"), T("Google, Bing ו-DuckDuckGo מסננים תוצאות למבוגרים, ואי אפשר לכבות את זה מהמכשיר", "Google, Bing and DuckDuckGo filter adult results, and it can't be turned off on the device"))}
+        ${row("youtube", T("יוטיוב מוגבל", "Restricted YouTube"), T("מסתיר סרטונים למבוגרים וגם את התגובות", "Hides videos for adults, and the comments too"))}
+        <p class="pp-muted pp-small">${T("נכנס לתוקף תוך כמה דקות. לא חל על מנועי חיפוש אחרים, ולא כשהמכשיר ב-VPN או בגלישה סלולרית.", "Takes effect within a few minutes. Doesn't cover other search engines, or a device on a VPN or mobile data.")}</p>
+        <div class="pp-row-end"><button class="pp-btn pp-btn-primary pp-btn-sm" data-save>${T("שמור", "Save")}</button></div></div>`);
+      f.querySelector("[data-save]").addEventListener("click", async (e) => {
+        const kinds = [...f.querySelectorAll("[data-k]:checked")].map((i) => i.dataset.k);
+        e.currentTarget.disabled = true;
+        try { const r = await api("safe_set", { ip: d.ip, kinds }); if (r.warn) await confirmBox(T("שים לב", "Good to know"), r.warn, T("הבנתי", "Got it"), false, true); toast(kinds.length ? T("נשמר. ייכנס לתוקף תוך כמה דקות", "Saved. Takes effect within a few minutes") : T("חיפוש בטוח כובה", "Safe search off"), "ok"); load(); }
+        catch (err) { toast(err.message, "err"); f.querySelector("[data-save]").disabled = false; }
+      });
       return f;
     }
     // ---- homework mode: block social / video / games for a while
