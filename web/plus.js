@@ -1326,7 +1326,7 @@
         const card = el(`<div class="pp-dev ${d.blocked ? "pp-dev-blocked" : ""}">
           <div class="pp-dev-top"><span class="pp-dev-icon"><i class="fa-solid ${devIcon(d)}"></i></span>
           <div class="pp-dev-id"><b>${esc(d.name || d.vendor || T("מכשיר לא מזוהה", "Unknown device"))} <button class="pp-rename" title="${T("תן שם למכשיר", "Rename")}" aria-label="${T("תן שם למכשיר", "Rename")}"><i class="fa-solid fa-pen"></i></button>${d.first && Date.now() / 1000 - d.first < 86400 ? ` <span class="pp-new-badge">${T("חדש", "New")}</span>` : ""}</b><span dir="ltr">${esc(d.ip)}</span></div>
-          <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
+          <span class="pp-status ${d.blocked ? "pp-st-bad" : online ? "pp-st-good" : "pp-st-idle"}">${d.pending ? T("ממתין לאישור", "Waiting") : d.blocked ? T("מנותק", "Cut off") : online ? T("פעיל", "Online") : T("לא פעיל", "Idle")}</span></div>
           <div class="pp-dev-meta"><span dir="ltr">${esc(d.vendor || "")}</span><span>${T("פעילות", "Seen")}: ${ago(d.last)}</span>${d.blocked && d.until ? `<span>${T("יחובר", "Back")}: ${new Date(d.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>
           ${d.focus ? `<div class="pp-sched-chip on pp-focus-chip"><i class="fa-solid fa-book-open"></i> ${T("מצב שיעורים עד", "Homework mode until")} <span dir="ltr">${new Date(d.focus.until * 1000).toLocaleTimeString(HE ? "he-IL" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span> · ${esc(catText(d.focus.cats))}</div>` : ""}
           ${(d.safe || []).length ? `<div class="pp-sched-chip on"><i class="fa-solid fa-child-reaching"></i> ${d.safe.map((k) => k === "youtube" ? T("יוטיוב מוגבל", "Restricted YouTube") : T("חיפוש בטוח", "Safe search")).join(" · ")}</div>` : ""}
@@ -1347,7 +1347,11 @@
           inp.addEventListener("blur", save);
         });
         const acts = card.querySelector(".pp-dev-actions");
-        if (d.blocked) {
+        if (d.pending) {
+          const b = el(`<button class="pp-btn pp-btn-primary pp-btn-sm"><i class="fa-solid fa-check"></i> ${T("אשר את המכשיר", "Approve device")}</button>`);
+          b.addEventListener("click", () => act({ action: "_approve", mac: d.mac }, T("המכשיר אושר", "Device approved")));
+          acts.appendChild(b);
+        } else if (d.blocked) {
           const b = el(`<button class="pp-btn pp-btn-primary pp-btn-sm"><i class="fa-solid fa-plug"></i> ${T("חבר מחדש", "Reconnect")}</button>`);
           b.addEventListener("click", () => act({ action: "unblock_device", ip: d.ip }, T("המכשיר חובר", "Reconnected")));
           acts.appendChild(b);
@@ -1375,6 +1379,7 @@
           ss.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(safeForm(d)); });
           acts.appendChild(ss);
         }
+        if (d.pending) { grid.appendChild(card); continue; }
         const sb = el(`<button class="pp-btn pp-btn-ghost pp-btn-sm"><i class="fa-solid fa-moon"></i> ${schedOf(d) ? T("ערוך זמן שינה", "Edit bedtime") : T("זמן שינה", "Bedtime")}</button>`);
         sb.addEventListener("click", () => { const ed = card.querySelector(".pp-sched-edit"); if (ed.firstChild) ed.innerHTML = ""; else ed.appendChild(schedForm(d)); });
         acts.appendChild(sb);
@@ -1457,6 +1462,7 @@
     async function act(a, msg) {
       try {
         if (a.action === "_focus_start") await api("focus_start", a);
+        else if (a.action === "_approve") await api("device_approve", { mac: a.mac });
         else if (a.action === "_focus_stop") await api("focus_stop", a);
         else await api("action", a);
         toast(msg, "ok"); load();
@@ -1633,7 +1639,7 @@
     const at = (h) => `${String(h).padStart(2, "0")}:${String(a.minute).padStart(2, "0")}`;
     const last = a.running ? T("רץ עכשיו…", "Running now…") : a.last ? `${T("עדכון לילי אחרון", "Last nightly update")}: ${ago(a.last)} ${a.ok ? "✓" : "· " + T("לא הושלם", "did not finish")}` : "";
     return `<div class="pp-maint-row pp-auto-upd"><div><b>${T("עדכון אוטומטי כל לילה", "Automatic update every night")}</b>
-        <span class="pp-muted pp-small">${T("מערכת, Pi-hole ו-Pi-hole Plus, עם גיבוי לפני. גרסאות חדשות של Pi-hole Plus מותקנות מ-GitHub בלי לשאול.", "System, Pi-hole and Pi-hole Plus, with a backup first. New Pi-hole Plus versions are installed from GitHub without asking.")}${last ? "<br>" + last : ""}</span></div>
+        <span class="pp-muted pp-small">${T("מערכת, Pi-hole ו-Pi-hole Plus, עם גיבוי לפני. גרסה חדשה של Pi-hole Plus מותקנת מ-GitHub בלי לשאול, יממה לפחות אחרי שיצאה.", "System, Pi-hole and Pi-hole Plus, with a backup first. A new Pi-hole Plus version is installed from GitHub without asking, at least a day after it came out.")}${last ? "<br>" + last : ""}</span></div>
         <label class="pp-switch"><input type="checkbox" data-au="on" ${a.on ? "checked" : ""} aria-label="${T("עדכון אוטומטי כל לילה", "Automatic update every night")}"><span></span></label>
         ${a.on ? `<div class="pp-auto-more"><label>${T("בשעה", "At")} <select class="pp-input" data-au="hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === a.hour ? "selected" : ""}>${at(h)}</option>`).join("")}</select></label>
           <label class="pp-switch"><input type="checkbox" data-au="reboot" ${a.reboot ? "checked" : ""}><span></span> <small>${T("הפעלה מחדש של השרת כשעדכון דורש (האינטרנט בבית נעצר לדקה-שתיים)", "Restart the server when an update needs it (home internet pauses for a minute or two)")}</small></label></div>` : ""}</div>`;
@@ -2042,6 +2048,7 @@
         <div class="pp-maint-row"><div><b>${T("שפה", "Language")}</b></div><div class="pp-seg" data-seg="lang"><button data-v="he">עברית</button><button data-v="en">English</button></div></div>
         <div class="pp-maint-row"><div><b>${T("ערכת צבעים", "Theme")}</b></div><div class="pp-seg" data-seg="theme"><button data-v="dark">${T("כהה", "Dark")}</button><button data-v="light">${T("בהיר", "Light")}</button></div></div>
       </section>
+      <section><h5>${T("אבטחה", "Security")}</h5><div class="pp-secure pp-muted">${T("טוען...", "Loading...")}</div></section>
       <section><h5>${T("עוזר AI", "AI assistant")}</h5><div class="pp-ai-status pp-muted">${T("טוען...", "Loading...")}</div></section>
       <section><h5>${T("כניסה עם זיהוי פנים / טביעת אצבע", "Face ID / fingerprint login")}</h5><div class="pp-bio-set pp-muted">${T("טוען...", "Loading...")}</div></section>
       <section><h5>${T("התראות לטלפון", "Phone notifications")}</h5><div class="pp-notify pp-muted">${T("טוען...", "Loading...")}</div></section>
@@ -2095,8 +2102,49 @@
       } catch (e) { st.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; }
     }
     showAI();
+    renderSecurity(c.querySelector(".pp-secure"));
     showBio(c.querySelector(".pp-bio-set"));
     renderNotify(c.querySelector(".pp-notify"));
+  }
+
+  // Pi-hole's own list of open logins, asked with this browser's login (the service has no right to see it)
+  async function sessionsApi(path, method) {
+    const r = await fetch((document.body.dataset.apiurl || "/api") + "/auth/" + path, { method: method || "GET", credentials: "same-origin", headers: { "X-CSRF-TOKEN": csrf() || "" } });
+    if (!r.ok) throw new Error(T("Pi-hole לא ענה על הבקשה", "Pi-hole did not answer the request") + ` (${r.status})`);
+    return r.status === 204 ? {} : r.json();
+  }
+  const browserName = (ua) => {
+    const f = (l) => (l.find(([k]) => (ua || "").includes(k)) || [0, ""])[1];
+    return [f([["Edg", "Edge"], ["OPR/", "Opera"], ["SamsungBrowser", "Samsung Internet"], ["Firefox", "Firefox"], ["FxiOS", "Firefox"], ["CriOS", "Chrome"], ["Chrome", "Chrome"], ["Safari", "Safari"]]),
+      f([["iPhone", "iPhone"], ["iPad", "iPad"], ["Android", "Android"], ["Windows", "Windows"], ["Macintosh", "Mac"], ["Linux", "Linux"]])].filter(Boolean).join(", ");
+  };
+  async function renderSecurity(box) {
+    let s, open = [], err = "";
+    try { s = await api("security_state"); } catch (e) { box.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; return; }
+    try { open = ((await sessionsApi("sessions")).sessions || []).filter((x) => x.valid !== false && !x.cli); } catch (e) { err = e.message; }
+    const nameOf = (ip) => (s.logins.find((l) => l.ip === ip && l.name) || {}).name || "";
+    const addr = (x) => (x.x_forwarded_for || x.remote_addr || "").split(",").pop().trim().replace("::ffff:", "");
+    const others = open.filter((x) => !x.current_session);
+    box.classList.remove("pp-muted");
+    box.innerHTML = `<div class="pp-maint-row"><div><b>${T("אישור מכשירים חדשים", "Approve new devices")}</b><span class="pp-muted pp-small">${T("מכשיר שלא היה כאן קודם לא יקבל אינטרנט עד שתאשר אותו ב\"מכשירים בבית\". טלפון עם \"כתובת Wi-Fi פרטית\" שמתחלפת ייחשב חדש בכל החלפה.", "A device that was never here gets no internet until you approve it in Home devices. A phone whose \"private Wi-Fi address\" rotates counts as new after each change.")}${s.waiting ? `<br><b>${T(`${s.waiting} ממתינים לאישור`, `${s.waiting} waiting`)}</b>` : ""}</span></div>
+        <label class="pp-switch"><input type="checkbox" data-appr ${s.approve_devices ? "checked" : ""} aria-label="${T("אישור מכשירים חדשים", "Approve new devices")}"><span></span></label></div>
+      <p class="pp-small"><b>${T("מחוברים לממשק עכשיו", "Logged in now")}</b></p>
+      ${err ? `<p class="pp-err">${esc(err)}</p>` : open.map((x) => `<div class="pp-maint-row"><div><b>${esc(nameOf(addr(x)) || browserName(x.user_agent) || T("לא ידוע", "Unknown"))}${x.current_session ? ` <span class="pp-new-badge">${T("אתה", "You")}</span>` : ""}</b><span class="pp-muted pp-small"><bdi dir="ltr">${esc(addr(x))}</bdi> · ${esc(browserName(x.user_agent))} · ${T("נכנס", "logged in")} ${ago(x.login_at)}</span></div>
+        ${x.current_session ? "" : `<button class="pp-btn pp-btn-ghost pp-btn-sm" data-out="${esc(x.id)}">${T("נתק", "Log out")}</button>`}</div>`).join("") || `<p class="pp-muted pp-small">${T("אין כניסות פתוחות. אם לא מוגדרת סיסמה, כל מי שברשת יכול להיכנס.", "No open logins. If no password is set, anyone on the network can get in.")}</p>`}
+      ${others.length > 1 ? `<div class="pp-row-end"><button class="pp-btn pp-btn-danger pp-btn-sm" data-outall>${T("נתק את כל האחרים", "Log out all others")}</button></div>` : ""}
+      ${s.logins.length ? `<details class="pp-small"><summary>${T("מאילו מכשירים נכנסו", "Devices that used the interface")}</summary>${s.logins.map((l) => `<div class="pp-login-row"><span>${esc(l.name || l.browser)}</span><span class="pp-muted"><bdi dir="ltr">${esc(l.ip)}</bdi> · ${esc(l.browser)} · ${ago(l.last)}</span></div>`).join("")}</details>` : ""}`;
+    box.querySelector("[data-appr]").addEventListener("change", async (e) => {
+      const on = e.target.checked;
+      try { await api("approve_devices_set", { on }); toast(on ? T("מכשירים חדשים ימתינו לאישור", "New devices will wait for approval") : T("כבוי. מכשירים שהמתינו שוחררו", "Off. Waiting devices were let in"), "ok"); } catch (x) { toast(x.message, "err"); }
+      renderSecurity(box);
+    });
+    const out = async (ids) => {
+      try { for (const i of ids) await sessionsApi("session/" + i, "DELETE"); toast(T("נותק ✓", "Logged out ✓"), "ok"); } catch (x) { toast(x.message, "err"); }
+      renderSecurity(box);
+    };
+    box.querySelectorAll("[data-out]").forEach((b) => b.addEventListener("click", () => out([b.dataset.out])));
+    const all = box.querySelector("[data-outall]");
+    if (all) all.addEventListener("click", () => out(others.map((x) => x.id)));
   }
 
   async function showBio(box) {

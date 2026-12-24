@@ -8,6 +8,7 @@ forwards the request here with a shared token.
 Features: AI assistant (free cloud APIs: Gemini / Groq / OpenRouter), per-device
 internet cut-off (through a Pi-hole group), domain check, server health, updates.
 """
+import hmac
 import json
 import os
 import re
@@ -52,7 +53,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -163,7 +164,7 @@ def read_json(path, default):
 
 def write_json(path, data, mode=0o600):
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:  # private from its first moment
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.chmod(tmp, mode)
     os.replace(tmp, path)
@@ -300,6 +301,11 @@ def plus_update_check(force=False):
         notes = [textwrap.shorten(re.sub(r"^[-*]\s*", "", ln).strip(), 400, placeholder="…") for ln in (rel.get("body") or "").splitlines()
                  if re.match(r"^\s*[-*]\s+\S", ln)]
         _plus_upd.update(checked=time.time(), latest=latest, tag=tag, notes=notes[:8], url=rel.get("html_url"), error=None)
+        if (load_state().get("plus_update_seen") or {}).get("v") != latest:
+            with state_lock:
+                st = load_state()
+                st["plus_update_seen"] = {"v": latest, "t": int(time.time())}
+                save_state(st)
         if _vtuple(latest) > _vtuple(VERSION) and load_state().get("plus_update_notified") != latest:
             with state_lock:
                 st = load_state()
@@ -532,7 +538,7 @@ def auto_update_set(body):
         if not 0 <= c["hour"] <= 23:
             raise ApiError(L("שעה לא תקינה", "Invalid hour"))
     full["auto_update"] = c
-    write_json(CONFIG_FILE, full, 0o644)
+    write_json(CONFIG_FILE, full)
     return auto_update_state()
 
 
@@ -591,7 +597,8 @@ def auto_update_tick(now=None):
         _versions["data"] = None
         ok = _system_update(True)
         to = None
-        if ok and plus_update_check(True)["available"]:
+        # a version waits at least a day before it is installed with nobody watching: time to notice and withdraw a bad one
+        if ok and plus_update_check(True)["available"] and time.time() - (load_state().get("plus_update_seen") or {}).get("t", time.time()) >= 20 * 3600:
             to = _plus_upd["latest"]
             _auto_update_note(step="plus", ok=ok, plus_to=to)  # before it starts: it restarts this service
             try:
@@ -763,6 +770,7 @@ def devices():
     st = full["blocked"]
     names = full.get("names", {})
     focus = full.get("focus", {})
+    waiting = full.get("quarantine", {})
     out = []
     cutoff = time.time() - 30 * 86400
     for d in data.get("devices", []):
@@ -782,7 +790,8 @@ def devices():
             "ip": main["ip"], "ips": [a["ip"] for a in ips], "name": name,
             "mac": d.get("hwaddr", ""), "vendor": d.get("macVendor") or "",
             "last": int(last), "queries": d.get("numQueries", 0),
-            "blocked": bool(blocked), "until": (blocked or {}).get("until", 0),
+            "pending": (d.get("hwaddr") or "").lower() in waiting,
+            "blocked": bool(blocked) or (d.get("hwaddr") or "").lower() in waiting, "until": (blocked or {}).get("until", 0),
             "by_schedule": bool((blocked or {}).get("schedule")),
             "first": d.get("firstSeen") or 0,
             "focus": ({"until": focus[main["ip"]]["until"], "cats": focus[main["ip"]].get("cats", [])}
@@ -1539,7 +1548,7 @@ def backup_restore(body):
 def backup_set(body):
     c = read_json(CONFIG_FILE, {})
     c["auto_backup"] = bool(body.get("auto"))
-    write_json(CONFIG_FILE, c, 0o644)
+    write_json(CONFIG_FILE, c)
     return backups()
 
 
@@ -1589,7 +1598,7 @@ def autofix_fix_one(cid):
 def autofix_set(body):
     c = read_json(CONFIG_FILE, {})
     c["autofix"] = bool(body.get("enabled"))
-    write_json(CONFIG_FILE, c, 0o644)
+    write_json(CONFIG_FILE, c)
     return autofix_state()
 
 
@@ -1779,10 +1788,114 @@ def watch_new_devices():
         save_state(st)
     if first:
         return  # first run: remember what is there now, no alerts
+    held = quarantine_add({m: macs[m] for m in new}) if new and quarantine_on() else set()
     for m in new[:5]:
         vendor, ip = macs[m]
+        if m in held:
+            af_log(f"מכשיר חדש ממתין לאישור שלך: {vendor or 'לא מזוהה'} ({ip or m}). האינטרנט בו חסום. לאישור: \"מכשירים בבית\"",
+                   f"A new device waits for your approval: {vendor or 'unknown'} ({ip or m}). Its internet is blocked. To approve it: Home devices", kind="device")
+            continue
         af_log(f"מכשיר חדש הצטרף לרשת: {vendor or 'לא מזוהה'} ({ip or m})",
                f"New device joined the network: {vendor or 'unknown'} ({ip or m})", kind="device")
+
+
+# "Approve new devices" (off by default): a device never seen before gets no internet until someone lets it in. It is held by its
+# MAC address, so a new IP address doesn't free it. Like every cut-off here it works through DNS.
+def quarantine_on():
+    return bool(read_json(CONFIG_FILE, {}).get("approve_devices"))
+
+
+def quarantine_add(found):
+    """Holds these new devices ({mac: (vendor, ip)}). Returns the MACs that are held."""
+    mine, held = own_ips(), set()
+    gid = ensure_block_group()
+    with state_lock:
+        have = {c["client"].lower() for c in ftl.call("GET", "/clients").get("clients", [])}
+        st = load_state()
+        for mac, (vendor, ip) in found.items():
+            if ip in mine or mac in have or (ip and ip in have):  # the server itself, or a device someone already set up in Pi-hole
+                continue
+            ftl.call("POST", "/clients", {"client": mac, "groups": [gid], "comment": "Pi-hole Plus: new device, waiting for approval"})
+            st.setdefault("quarantine", {})[mac] = {"t": int(time.time()), "vendor": vendor}
+            held.add(mac)
+            save_state(st)
+    return held
+
+
+def device_approve(body):
+    """Lets a waiting device in."""
+    mac = str(body.get("mac") or "").lower()
+    with state_lock:
+        st = load_state()
+        if mac not in st.get("quarantine", {}):
+            raise ApiError(L("המכשיר לא ממתין לאישור", "This device isn't waiting for approval"))
+        if find_client(mac):
+            ftl.call("DELETE", "/clients/" + q(mac))
+        info = st["quarantine"].pop(mac)
+        save_state(st)
+    who = load_state().get("names", {}).get(mac) or info.get("vendor") or mac
+    af_log(f"המכשיר אושר: {who}", f"Device approved: {who}", kind="action")
+    return {"status": "ok"}
+
+
+def quarantine_set(body):
+    on = bool(body.get("on"))
+    c = read_json(CONFIG_FILE, {})
+    if on and not c.get("approve_devices"):
+        watch_new_devices()  # whatever is here now is known and stays connected
+    c["approve_devices"] = on
+    write_json(CONFIG_FILE, c)
+    if not on:
+        for mac in list(load_state().get("quarantine", {})):
+            device_approve({"mac": mac})
+    return security_state()
+
+
+# --------------------------------------------------------------------------- who uses the interface
+_seen_login = {}
+
+
+def _browser(ua):
+    name = next((n for k, n in (("Edg", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser", "Samsung Internet"), ("Firefox", "Firefox"), ("FxiOS", "Firefox"),
+                                ("CriOS", "Chrome"), ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "")
+    system = next((n for k, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Macintosh", "Mac"), ("CrOS", "ChromeOS"), ("Linux", "Linux")) if k in ua), "")
+    return ", ".join(x for x in (name, system) if x) or "?"
+
+
+def login_seen(ip, ua):
+    """Called for requests of a logged-in browser: a device and browser that never used the interface before is reported once."""
+    ip = ip.replace("::ffff:", "")
+    k = (ip, ua)
+    if not ip or time.time() - _seen_login.get(k, 0) < 600:
+        return
+    if len(_seen_login) > 500:
+        _seen_login.clear()
+    _seen_login[k] = time.time()
+    if ip in ("127.0.0.1", "::1"):
+        return
+    mac = next((m for a, m in neigh_macs() if a.lower() == ip.lower()), "")
+    browser, now = _browser(ua), int(time.time())
+    key = f"{mac or ip} {browser}"
+    with state_lock:
+        st = load_state()
+        seen = st.setdefault("logins", {})
+        new, first = key not in seen, not seen
+        name = st.get("names", {}).get(mac, "")
+        seen[key] = dict(seen.get(key) or {"first": now}, ip=ip, mac=mac, browser=browser, last=now)
+        for old in sorted(seen, key=lambda x: seen[x]["last"])[:-60]:
+            del seen[old]
+        save_state(st)
+    if new and not first:
+        who = f"{name} ({ip})" if name else ip
+        af_log(f"כניסה לממשק ממכשיר או דפדפן חדש: {who}, {browser}. אם זה לא אתה: הגדרות, אבטחה, \"נתק את כל האחרים\", והחלף סיסמה",
+               f"The interface was opened from a new device or browser: {who}, {browser}. If it wasn't you: Settings, Security, \"Log out all others\", and change the password", kind="login")
+
+
+def security_state(body=None):
+    st = load_state()
+    names = st.get("names", {})
+    return {"approve_devices": quarantine_on(), "waiting": len(st.get("quarantine", {})),
+            "logins": sorted((dict(v, name=names.get(v.get("mac") or "", "")) for v in st.get("logins", {}).values()), key=lambda v: -v["last"])[:20]}
 
 
 def netmon_loop():
@@ -1791,7 +1904,7 @@ def netmon_loop():
     while True:
         try:
             net_sample()
-            if n % 5 == 0:
+            if n % 5 == 0 or quarantine_on():
                 watch_new_devices()
         except Exception as e:
             log("netmon error:", e)
@@ -1800,6 +1913,27 @@ def netmon_loop():
 
 
 # --------------------------------------------------------------------------- security score
+def has_password():
+    """Without a password Pi-hole gives a session to anyone who asks."""
+    try:
+        return not ftl._raw("GET", "/auth", auth=False).get("session", {}).get("valid")
+    except urllib.error.HTTPError as e:
+        return e.code == 401
+    except Exception:
+        return True
+
+
+def open_ports():
+    """Ports that ufw opens to any address, or None when ufw isn't in use. mDNS and rules of one network card don't count."""
+    if not shutil.which("ufw"):
+        return None
+    out = subprocess.run(["ufw", "status"], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C")).stdout
+    if "Status: active" not in out:
+        return None
+    ports = re.findall(r"^(\d[\d:,]*)(?:/(?:tcp|udp))?(?: \(v6\))?\s+ALLOW(?: IN)?\s+Anywhere", out, re.M)
+    return sorted({p for p in ports if p != "5353"}, key=lambda p: int(re.match(r"\d+", p)[0]))
+
+
 def security_score():
     items = []
 
@@ -1852,6 +1986,16 @@ def security_score():
             "הגדר PermitRootLogin no ב-SSH", "Set PermitRootLogin no for SSH")
         fw = subprocess.run(["sh", "-c", "ufw status 2>/dev/null | grep -q 'Status: active' || firewall-cmd --state >/dev/null 2>&1 || nft list ruleset 2>/dev/null | grep -q 'hook input'"]).returncode == 0
         add(5, fw, "חומת אש פעילה בשרת", "A firewall is active on the server", "הפעל חומת אש (ufw)", "Turn on a firewall (ufw)")
+        r = subprocess.run(["sshd", "-T"], capture_output=True, text=True) if shutil.which("sshd") else None
+        if r and "passwordauthentication" in r.stdout and (osys.active("ssh") or osys.active("sshd")):
+            add(5, "passwordauthentication no" in r.stdout, "כניסה ב-SSH רק עם מפתח", "SSH login by key only",
+                "הגדר כניסה עם מפתח ואז PasswordAuthentication no", "Set up a key, then PasswordAuthentication no")
+        wide = open_ports()
+        if wide is not None:
+            add(5, not wide, "אין פורטים פתוחים לכל העולם", "No ports are open to the whole world",
+                f"חומת האש פותחת לכולם, לא רק לבית: {', '.join(wide)}. סגור ב-ufw את מה שלא צריך מבחוץ", f"The firewall opens these to everyone, not only the home: {', '.join(wide)}. Close in ufw whatever isn't needed from outside")
+    add(15, has_password(), "יש סיסמה לממשק", "The interface has a password",
+        "כל מי שברשת יכול לשנות הכול. הגדר סיסמה: sudo pihole setpassword", "Anyone on the network can change everything. Set one: sudo pihole setpassword")
     ho = _dns_handout.get("result")
     if ho:
         add(10, ho["ok"], "הראוטר נותן למכשירים רק את Pi-hole כשרת DNS",
@@ -1873,14 +2017,17 @@ NOTIFY_KINDS = {
     "update": ("עדכונים", "Updates", "package"),
     "power": ("שרת", "Server", "zap"),
     "schedule": ("זמן שינה", "Bedtime", "crescent_moon"),
+    "login": ("כניסה לממשק ממכשיר חדש", "Interface opened from a new device", "key"),
     "daily": ("סיכום יומי", "Daily summary", "bar_chart"),
     "request": ("בקשות לפתיחת אתר", "Requests to open a site", "raising_hand"),
 }
-NOTIFY_DEFAULT = ["device", "internet", "repair", "update", "power", "request"]
+NOTIFY_DEFAULT = ["device", "internet", "repair", "update", "power", "request", "login"]
 
 
 def notify_cfg():
     c = read_json(CONFIG_FILE, {}).get("notify") or {}
+    if c.get("kinds") and not c.get("knows_login"):  # chosen before this kind existed
+        c["kinds"] = c["kinds"] + ["login"]
     return {"enabled": bool(c.get("enabled")), "server": c.get("server") or "https://ntfy.sh",
             "topic": c.get("topic") or "", "kinds": c.get("kinds") or NOTIFY_DEFAULT,
             "lang": c.get("lang") or "he", "daily_at": c.get("daily_at") or "21:00"}
@@ -1903,6 +2050,7 @@ def notify_set(body):
         c["topic"] = "pihole-plus-" + secrets.token_hex(8)  # hard to guess: anyone with the name could read it
     if isinstance(body.get("kinds"), list):
         c["kinds"] = [k for k in body["kinds"] if k in NOTIFY_KINDS]
+        c["knows_login"] = True
     if body.get("lang") in ("he", "en"):
         c["lang"] = body["lang"]
     if body.get("server"):
@@ -1913,7 +2061,7 @@ def notify_set(body):
     if body.get("daily_at") and TIME_RE.match(str(body["daily_at"])):
         c["daily_at"] = body["daily_at"]
     full["notify"] = c
-    write_json(CONFIG_FILE, full, 0o644)
+    write_json(CONFIG_FILE, full)
     return notify_get()
 
 
@@ -2687,7 +2835,7 @@ def safe_set(body):
     if not dev:
         raise ApiError(L("המכשיר לא נמצא", "Device not found"))
     st = load_state()
-    if any(a in st.get("blocked", {}) or a in st.get("focus", {}) for a in dev["ips"]):
+    if dev["pending"] or any(a in st.get("blocked", {}) or a in st.get("focus", {}) for a in dev["ips"]):
         raise ApiError(L("המכשיר מנותק או במצב שיעורים. סיים את זה קודם, ואז שנה את החיפוש הבטוח.",
                          "This device is cut off or in homework mode. End that first, then change safe search."))
     key = _device_key(dev["mac"], dev["ip"])
@@ -2916,7 +3064,7 @@ def _need_bio():
 def wa_enable(body):
     c = read_json(CONFIG_FILE, {})
     c["bio_login"] = bool(body.get("on"))
-    write_json(CONFIG_FILE, c, 0o644)
+    write_json(CONFIG_FILE, c)
     if c["bio_login"]:
         af_log("כניסה עם טביעת אצבע הופעלה", "Fingerprint login switched on", kind="power")
     else:
@@ -3069,7 +3217,7 @@ def https_setup(body=None):
     subprocess.run(["pihole-FTL", "--config", "webserver.domain", dom], capture_output=True)
     c = read_json(CONFIG_FILE, {})
     c["https_domain"] = dom
-    write_json(CONFIG_FILE, c, 0o644)
+    write_json(CONFIG_FILE, c)
     threading.Timer(2, osys.service, ("restart", "pihole-FTL")).start()
     af_log(f"HTTPS הופעל: https://{dom}/admin/", f"HTTPS enabled: https://{dom}/admin/", kind="power")
     return {"ok": True, "url": f"https://{dom}/admin/"}
@@ -4974,6 +5122,9 @@ def block_why(body):
         return {"ok": True, "domain": d, "category": key, "label": L(he, en), "items": out}
     st = load_state()
     # 1. the whole device is cut off, or in homework mode
+    if mac and mac in st.get("quarantine", {}):
+        add("why", "המכשיר הזה חדש ברשת, והאינטרנט בו סגור עד שמי שמנהל את הרשת יאשר אותו.", "This device is new on the network, and its internet is off until whoever manages the network approves it.")
+        return done("cut", "המכשיר ממתין לאישור", "This device waits for approval")
     cut = next((st["blocked"][a] for a in ips if a in st.get("blocked", {})), None)
     if cut:
         sch = next((s for s in st.get("schedules", []) if s.get("id") == cut.get("schedule")), None) if cut.get("schedule") else None
@@ -5085,6 +5236,7 @@ READ_ONLY = {
     "ha_summary": lambda b: ha_summary(),
     "plus_update": lambda b: plus_update_check(False),
     "youtube": lambda b: youtube_status(),
+    "security_state": security_state,
     "certs": lambda b: certs_status(),
     "youtube_client": lambda b: youtube_client(b.get("ip")),
     "diag": lambda b: diag(),
@@ -5133,6 +5285,8 @@ MUTATING = {
     "backup_restore": backup_restore,
     "backup_set": backup_set,
     "auto_update_set": auto_update_set,
+    "approve_devices_set": quarantine_set,
+    "device_approve": device_approve,
     "notify_set": notify_set,
     "notify_test": notify_test,
     "temp_allow_add": lambda b: temp_allow(b.get("domain"), b.get("minutes")),
@@ -5195,7 +5349,12 @@ def job_result(body):
     return job["result"] if job["done"].is_set() else {"pp_job": jid}
 
 
+MAX_BODY = 8 * 1024 * 1024
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60  # a connection that sends nothing is closed
+
     def log_message(self, fmt, *args):
         pass
 
@@ -5212,8 +5371,11 @@ class Handler(BaseHTTPRequestHandler):
             token = open(TOKEN_FILE).read().strip()
         except Exception:
             token = None
-        if not token or self.headers.get("X-Plus-Token") != token:
+        if not token or not hmac.compare_digest((self.headers.get("X-Plus-Token") or "").encode(), token.encode()):
             return self._send(403, {"error": "forbidden"})
+        size = self.headers.get("Content-Length") or "0"
+        if not size.isdigit() or int(size) > MAX_BODY:
+            return self._send(413, {"error": "too large"})
         ep = self.path.strip("/").split("?")[0]
         if ep in ("wa_login_begin", "wa_login_finish"):
             n = int(self.headers.get("Content-Length") or 0)
@@ -5236,6 +5398,11 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         method = self.headers.get("X-Orig-Method", "POST")
         _tl.lang = "en" if self.headers.get("X-Lang") == "en" else "he"
+        if self.headers.get("X-Client-IP"):
+            try:
+                login_seen(re.sub(r"[^0-9a-fA-F:.]", "", self.headers["X-Client-IP"]), (self.headers.get("X-Client-UA") or "")[:300])
+            except Exception as e:
+                log("login watch:", e)
         if ep == "job":
             return self._send(200, job_result(body))
         fn = READ_ONLY.get(ep)
@@ -5299,6 +5466,8 @@ def main():
     threading.Thread(target=temp_allow_loop, daemon=True).start()
     threading.Thread(target=sites_loop, daemon=True).start()
     threading.Thread(target=sites_watch, daemon=True).start()
+    if os.path.exists(CONFIG_FILE):
+        os.chmod(CONFIG_FILE, 0o600)  # readable by everyone on the computer before 1.21
     refresh_updates(False)
     srv = ThreadingHTTPServer(("127.0.0.1", 8095), Handler)
     log("pihole-plus", VERSION, "listening on 127.0.0.1:8095")

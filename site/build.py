@@ -83,6 +83,7 @@ def page(lang):
         (T("עדכון אוטומטי בלילה", "Automatic nightly update"), T("גיבוי, ואז המערכת, Pi-hole ו-Pi-hole Plus. הפעלה מחדש רק כשעדכון דורש. כבוי עד שתפעיל.", "A backup, then the system, Pi-hole and Pi-hole Plus. A restart only when an update needs it. Off until you turn it on.")),
         (T("גיבוי כל יום", "A backup every day"), T("14 הגיבויים האחרונים נשמרים, והשחזור בלחיצה אחת.", "The last 14 are kept, and restoring takes one click.")),
         (T("התראות לטלפון", "Phone notifications"), T("מכשיר חדש ברשת, אינטרנט שנפל או תיקון שבוצע, דרך האפליקציה החינמית ntfy.", "A new device, a dropped connection or a repair, through the free ntfy app.")),
+        (T("מי נכנס, ומי חדש ברשת", "Who logged in, and who is new"), T("התראה כשהממשק נפתח ממכשיר חדש, וניתוק בלחיצה. אפשר גם לחסום כל מכשיר חדש ברשת עד שתאשר אותו.", "A notification when the interface is opened from a new device, and one click to log it out. You can also keep every new device offline until you approve it.")),
         (T("כניסה עם טביעת אצבע", "Fingerprint login"), T("נכנסים מהטלפון עם טביעת אצבע או זיהוי פנים במקום סיסמה.", "Log in from your phone with a fingerprint or Face ID instead of the password.")),
         ], shot("site-health", T("מסך בריאות השרת", "The server health screen")))
     ads = band("ads", "", T("גם הפרסומות ש-Pi-hole לבדו לא תופס", "The ads Pi-hole alone doesn't catch"),

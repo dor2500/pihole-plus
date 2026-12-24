@@ -32,9 +32,16 @@ local f = io.open(fn, "w")
 if not f then return fail("tmp") end
 f:write(body)
 f:close()
+-- who is asking, for "opened from a new device". Behind the block page service or Tailscale the address is in a header, which only
+-- counts when the request came from this computer. Nothing that could end the quotes of the command gets through.
+local cip = mg.request_info.remote_addr or ""
+if cip == "127.0.0.1" or cip == "::1" then cip = (h["X-Forwarded-For"] or h["x-forwarded-for"] or cip):match("([^,%s]+)%s*$") or cip end
+cip = cip:gsub("[^0-9a-fA-F:.]", ""):sub(1, 60)
+local ua = (h["User-Agent"] or h["user-agent"] or ""):gsub("[^%w ./;:()_,-]", ""):sub(1, 300)
 local cmd = "curl -s -m 170 -X POST -H 'Content-Type: application/json' -H 'X-Lang: " .. lang ..
   "' -H 'X-Orig-Method: " .. method ..
   "' -H 'X-Async: " .. ((qs:match("&a=1") and "1") or "0") ..
+  "' -H 'X-Client-IP: " .. cip .. "' -H 'X-Client-UA: " .. ua ..
   "' -H 'X-Plus-Token: " .. tok .. "' --data-binary @" .. fn .. " http://127.0.0.1:8095/" .. ep
 -- with several requests at once FTL sometimes fails to start the command; nothing has run then, so it is safe to try again
 local p

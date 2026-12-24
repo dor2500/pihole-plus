@@ -75,6 +75,10 @@ DEVICES_HE = ["טלוויזיה בסלון", "האייפון של אמא", "המ
 
 
 SAFE = {}
+APPROVE = {"on": True}
+SESSIONS = [{"id": 1, "current_session": True, "valid": True, "cli": False, "login_at": -1200, "remote_addr": "192.168.1.33", "user_agent": "Windows Chrome"},
+            {"id": 2, "current_session": False, "valid": True, "cli": False, "login_at": -7200, "remote_addr": "127.0.0.1", "x_forwarded_for": "192.168.1.21", "user_agent": "iPhone Safari"},
+            {"id": 3, "current_session": False, "valid": True, "cli": False, "login_at": -90000, "remote_addr": "192.168.1.104", "user_agent": "Linux Firefox"}]
 AUTO_UPDATE = {"on": True, "hour": 4, "reboot": True}
 
 
@@ -295,6 +299,12 @@ def plus_api(ep, body):
     if ep == "maint":
         return {"updates": 27, "packages": [], "reboot_required": True, "reboot_pkgs": ["libc6", "linux-image-6.8.0-90-generic", "libstdc++6", "tailscale", "systemd"],
                 "dpkg_broken": False, "dpkg_audit": "", "busy": False, "uptime": 677000}
+    if ep in ("security_state", "approve_devices_set"):
+        APPROVE.update({k: v for k, v in body.items() if k in APPROVE})
+        return {"approve_devices": APPROVE["on"], "waiting": 0, "logins": [
+            {"name": "המחשב של אבא" if he else "Dad's laptop", "ip": "192.168.1.33", "browser": "Chrome, Windows", "last": now - 60},
+            {"name": "האייפון של אמא" if he else "Mom's iPhone", "ip": "192.168.1.21", "browser": "Safari, iPhone", "last": now - 7200},
+            {"name": "", "ip": "192.168.1.104", "browser": "Firefox, Linux", "last": now - 5 * 86400}]}
     if ep == "safe_set":
         SAFE[body.get("ip")] = body.get("kinds", [])
         return {"status": "ok"}
@@ -352,6 +362,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def do_DELETE(self):
+        SESSIONS[:] = [s for s in SESSIONS if not self.path.endswith("/session/%d" % s["id"])]
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
         if u.path != "/admin/plus/api":
@@ -391,6 +406,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.page_lang()
             body = json.loads(qs.get("d", ["{}"])[0] or "{}")
             return self.send_json(plus_api(qs.get("ep", [""])[0], body))
+        if p == "/api/auth/sessions":
+            return self.send_json({"sessions": [dict(s, login_at=int(time.time()) + s["login_at"]) for s in SESSIONS]})
         if p.startswith("/api/"):
             key = p[5:].rstrip("/")
             if "blocked=true" in u.query and key + "@blocked" in self.cap["api"]:

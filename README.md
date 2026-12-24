@@ -28,13 +28,15 @@ Pi-hole Plus sits on top of the stock Pi-hole admin interface. Nothing about how
 - 🧭 **DNS bypass check**: the security score asks the router which DNS servers it hands out; if it gives devices anything besides Pi-hole (for example 1.1.1.1), you're told that devices can skip blocking.
 - 💾 **Automatic backups**: every day, and before every update, a backup of Pi-hole (Teleporter: lists, groups, clients, settings) and of all Pi-hole Plus settings and fingerprints. The last 14 are kept in `/var/backups/pihole-plus`; restore with one tap.
 - 🛡️ **Survives updates**: a path watcher, a 30-minute timer, an apt hook and the self-repair check all put Pi-hole Plus back after a Pi-hole or system update, including the HTTPS certificate and the home DNS name. *Update now* also updates Pi-hole itself, then re-applies and checks everything.
-- 🌙 **Automatic nightly update** (off until you turn it on, under *Server health*): once a night, at the hour you pick, it backs up and then updates the system packages, Pi-hole and Pi-hole Plus, and checks that everything works. It restarts the server only when an update needs it (a new kernel, for example), never after an update that failed, and not twice for the same reason; the restart can be switched off. New Pi-hole Plus versions are installed from this repository's releases without asking. If the server was off at that hour, it waits for the next night. Not in Docker, where the image is updated.
+- 🌙 **Automatic nightly update** (off until you turn it on, under *Server health*): once a night, at the hour you pick, it backs up and then updates the system packages, Pi-hole and Pi-hole Plus, and checks that everything works. It restarts the server only when an update needs it (a new kernel, for example), never after an update that failed, and not twice for the same reason; the restart can be switched off. New Pi-hole Plus versions are installed from this repository's releases without asking, at least a day after they came out. If the server was off at that hour, it waits for the next night. Not in Docker, where the image is updated.
 - 🌐 **Internet status**: live ping and DNS speed with a graph, last-hour uptime, and a notification when the internet drops and comes back.
 - 🛡️ **Security score**: 0–100 for your network and server (blocking, lists, DNSSEC, updates, Fail2Ban, SSH, firewall…) with concrete tips.
 - 📡 **Live activity**: the latest requests on the network as they happen, with blocked ones highlighted.
 - 🧒 **Safe search, per device**: pick a child's device, and Google, Bing and DuckDuckGo always filter adult results on it; YouTube can be set to restricted mode too. Nothing is installed on the device and it can't be switched off there. Other search engines, a VPN or mobile data are not covered.
 - 📚 **Homework mode**: block only social media, video and/or games on one device for 30 min to 2 hours; everything else keeps working.
 - 🆕 **New device alerts**: a notification when an unknown device joins the network, and a "New" badge on it.
+- 🚪 **Approve new devices** (off until you turn it on, in the settings): a device that was never on the network gets no internet until you approve it. Like every cut-off here it works through DNS, within a minute or two. A phone whose private Wi-Fi address rotates counts as new after each change.
+- 🔑 **Who's logged in**: see every open login to the interface and log out one or all of the others. The first time the interface is opened from a new device or browser, you get a notification.
 - 📱 **Home devices**: every device on the network, with its maker and last activity. You can name devices and cut a device's internet for 30 minutes, an hour or until you say so; it reconnects automatically when the time is up.
 - 🌙 **Bedtime schedules**: cut a device's internet automatically every night (e.g. 21:30–07:00, Sunday to Thursday). It reconnects in the morning, and reconnecting it by hand skips just that night.
 - ⏻ **Power menu**: restart DNS, update blocklists, run the self-repair, **restart or shut down the server**. Each needs a confirmation, and the page reloads by itself once the server is back.
@@ -144,6 +146,7 @@ In **auto** mode (the default) it tries the providers you added a key for first.
 - **Keys stay on the server:** AI keys are stored only in `/etc/pihole-plus/ai.json` (mode 600) and are never sent to the browser.
 - **What the AI provider sees:** when you ask the assistant something, the relevant network data (domain names, device names and addresses, statistics) is sent to the AI provider you chose. Some free tiers may use prompts to improve their models. If that's not OK for you, use a local *custom server*.
 - **Biometric login:** standard WebAuthn passkeys. The private key never leaves the phone. The server keeps only the public key (`/etc/pihole-plus/passkeys.json`), checks every signature and sign counter, and only then opens a normal Pi-hole session. The login check runs through a hook on Pi-hole's own login page and only answers to a valid signature.
+- **The part the network can reach is boxed in:** the block page service may open ports 80 and 443 and read Pi-hole's files, and has none of root's other powers. The backend listens on the server itself only.
 - **Confirmation for changes:** the assistant can't change anything by itself. Every change needs a click on *Confirm*. Automatic self-repair only does safe maintenance: restarting services, updating lists, cleaning caches and syncing the clock. The server restarts by itself only if you turned on the nightly update.
 
 ## How cutting a device off works
@@ -177,6 +180,7 @@ python demo/demo_server.py          # http://127.0.0.1:8799/admin/?lang=en&open=
 python demo/screenshots.py          # screenshots with headless Chrome
 python site/build.py                # the website, from site/ into docs/
 python tests/test_safe_search.py    # safe search, homework mode and YouTube rules
+python tests/test_security.py       # new devices, logins, token
 python tests/test_auto_update.py    # the nightly update, step by step
 ```
 

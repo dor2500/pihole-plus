@@ -26,6 +26,9 @@ def t(name, now, want):
     global ok, bad
     ev.clear(); pp.auto_update_tick(datetime(2026, 1, *now))
     good = ev == want; ok += good; bad += not good; print("ok  " if good else "FAIL", name, "" if good else ev)
+def seen(hours):
+    st = pp.load_state(); st["plus_update_seen"] = {"v": "9.0.0", "t": time.time() - hours * 3600}; pp.save_state(st)
+pp.plus_update_seen = seen
 def step(): return (pp.load_state().get("auto_update") or {}).get("step")
 RB = "The server restarts to finish up"; NF = "The nightly update did not finis"
 t("off by default", (1, 4, 35), [])
@@ -39,6 +42,9 @@ R.update(why=["kernel 10"], sys=False); t("failed: no restart", (4, 4, 30), ["sy
 R["sys"] = True; pp.auto_update_set({"reboot": False}); t("restart switched off", (5, 4, 30), ["system"])
 pp.auto_update_set({"reboot": True, "hour": 2}); t("new hour", (6, 2, 45), ["system", RB, "POWER reboot"])
 R.update(avail=True, why=["kernel 11"]); pp._plus_upd["latest"] = "9.0.0"
+R["why"] = []; pp.plus_update_seen(0)
+t("a new version waits a day", (6, 3, 0), []); t("still waiting", (7, 2, 30), ["system"]); pp.plus_update_seen(24)
+R["why"] = ["kernel 11"]; pp._auto_update_note(day="")
 t("plus update starts", (7, 2, 30), ["system", "plus"]); R["running"] = True; t("waits for it", (7, 2, 31), [])
 R["running"] = False; pp.VERSION = "9.0.0"; t("new version carries on", (7, 2, 32), [RB, "POWER reboot"])
 pp.VERSION = "1.0"; R["why"] = ["kernel 12"]; t("plus again", (8, 2, 30), ["system", "plus"]); t("plus failed: no restart", (8, 2, 31), [NF]); assert step() is None

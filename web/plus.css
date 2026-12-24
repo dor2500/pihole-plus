@@ -397,6 +397,8 @@ html.pp-theme-light .pp-st-bad, html.pp-theme-light .pp-verdict.pp-bad, html.pp-
 .pp-maint { display: flex; flex-direction: column; gap: 8px; }
 .pp-maint-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--pp-surface); border: 1px solid var(--pp-border); border-radius: 14px; padding: 12px 14px; flex-wrap: wrap; }
 .pp-maint-row b { display: block; }
+.pp-login-row { display: flex; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; padding: 7px 2px; border-bottom: 1px solid var(--pp-border); }
+.pp-secure summary { cursor: pointer; padding: 8px 2px; }
 .pp-safe-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .pp-safe-row b, .pp-safe-row small { display: block; }
 .pp-auto-upd > div:first-child { flex: 1; min-width: 200px; }

@@ -26,6 +26,8 @@ if json.load(open("/etc/pihole-plus/state.json")).get("safe_search"):
     for d in call("devices", {})["devices"]:
         if d.get("safe"):
             call("safe_set", {"ip": d["ip"], "kinds": []})
+if json.load(open("/etc/pihole-plus/state.json")).get("quarantine"):
+    call("approve_devices_set", {"on": False})  # new devices that still wait for approval
 PY
   # sites whose ads are left alone: take their rules and the temporary group out of Pi-hole
   for site in $(python3 -c 'import json;print(" ".join(json.load(open("/etc/pihole-plus/state.json")).get("sites",{})))'); do

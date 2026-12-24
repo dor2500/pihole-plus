@@ -16,6 +16,8 @@ dor2500 לא מפעיל שרת שאוסף מידע דרך הפרויקט, ולא
 
 נשמר במכשיר שלך: הגדרות, מפתחות ונתוני השאילתות של Pi-hole, בשרת שלך.
 
+כדי להודיע על כניסה לממשק ממכשיר חדש, השרת שומר לכל מכשיר שנכנס: כתובת IP, כתובת MAC, סוג הדפדפן, ומועד הכניסה הראשונה והאחרונה (עד 60 רשומות). אם הפעלת התראות לטלפון, ההתראה, ובה הכתובת וסוג הדפדפן, עוברת דרך שרת ההתראות.
+
 ### שירותים חיצוניים
 
 הפרויקט עשוי לפנות לשירותים האלה, לפי התכונות שבהן משתמשים. חלה עליהם מדיניות הפרטיות שלהם.
@@ -51,6 +53,8 @@ dor2500 runs no server that collects data through this project, and does not sel
 ### What is stored
 
 Kept on your own device: settings, keys and Pi-hole query data, on your own server.
+
+To report a login to the interface from a new device, the server keeps for each device that used it: IP address, MAC address, browser type, and the first and last time (up to 60 records). If you turned on phone notifications, the notification, with the address and browser type, goes through the notification server.
 
 ### External services
 
