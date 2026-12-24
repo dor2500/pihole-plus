@@ -1600,6 +1600,26 @@
       <div class="pp-row">${u.available && !u.running && !u.container ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-pu="run" data-ver="${esc(u.latest)}"><i class="fa-solid fa-download"></i> ${T("עדכן", "Update")}</button>` : ""}
       <button class="pp-btn pp-btn-ghost pp-btn-sm" data-pu="check" title="${T("בדוק עכשיו אם יש גרסה חדשה", "Check for a new version now")}"><i class="fa-solid fa-rotate"></i> ${T("בדוק", "Check")}</button></div></div>`;
   }
+  // the nightly update: packages, Pi-hole and Pi-hole Plus, and a restart only when it is needed
+  function autoUpdateRow(a) {
+    if (!a || !a.available) return "";
+    const at = (h) => `${String(h).padStart(2, "0")}:${String(a.minute).padStart(2, "0")}`;
+    const last = a.running ? T("רץ עכשיו…", "Running now…") : a.last ? `${T("עדכון לילי אחרון", "Last nightly update")}: ${ago(a.last)} ${a.ok ? "✓" : "· " + T("לא הושלם", "did not finish")}` : "";
+    return `<div class="pp-maint-row pp-auto-upd"><div><b>${T("עדכון אוטומטי כל לילה", "Automatic update every night")}</b>
+        <span class="pp-muted pp-small">${T("מערכת, Pi-hole ו-Pi-hole Plus, עם גיבוי לפני. גרסאות חדשות של Pi-hole Plus מותקנות מ-GitHub בלי לשאול.", "System, Pi-hole and Pi-hole Plus, with a backup first. New Pi-hole Plus versions are installed from GitHub without asking.")}${last ? "<br>" + last : ""}</span></div>
+        <label class="pp-switch"><input type="checkbox" data-au="on" ${a.on ? "checked" : ""} aria-label="${T("עדכון אוטומטי כל לילה", "Automatic update every night")}"><span></span></label>
+        ${a.on ? `<div class="pp-auto-more"><label>${T("בשעה", "At")} <select class="pp-input" data-au="hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === a.hour ? "selected" : ""}>${at(h)}</option>`).join("")}</select></label>
+          <label class="pp-switch"><input type="checkbox" data-au="reboot" ${a.reboot ? "checked" : ""}><span></span> <small>${T("הפעלה מחדש של השרת כשעדכון דורש (האינטרנט בבית נעצר לדקה-שתיים)", "Restart the server when an update needs it (home internet pauses for a minute or two)")}</small></label></div>` : ""}</div>`;
+  }
+  function bindAutoUpdate(root, reload) {
+    root.querySelectorAll("[data-au]").forEach((i) => i.addEventListener("change", async () => {
+      const k = i.dataset.au, v = k === "hour" ? Number(i.value) : i.checked;
+      i.disabled = true;
+      try { await api("auto_update_set", { [k]: v }); toast(k !== "on" ? T("נשמר ✓", "Saved ✓") : v ? T("עדכון אוטומטי הופעל", "Automatic update on") : T("עדכון אוטומטי כבוי", "Automatic update off"), "ok"); }
+      catch (e) { toast(e.message, "err"); }
+      reload();
+    }));
+  }
   function bindPlusUpdate(root, reload) {
     root.querySelectorAll("[data-pu]").forEach((b) => b.addEventListener("click", async () => {
       if (b.dataset.pu === "check") {
@@ -1674,6 +1694,7 @@
               <span class="pp-muted pp-small" dir="ltr">${h.pihole.components.map((x) => `${esc(x.name)} ${esc(x.local || "?")}${x.update ? " → " + esc(x.remote) : ""}`).join(" · ")} · Plus v${esc(h.plus_version || "")}</span></div>
               <span class="pp-status pp-st-good" title="${T("אחרי כל עדכון Pi-hole Plus מתקין את עצמו מחדש ובודק שהכל עובד", "After every update Pi-hole Plus re-applies itself and checks everything")}"><i class="fa-solid fa-shield-heart"></i> ${T("שורד עדכונים", "Survives updates")}</span></div>` : ""}
             ${plusUpdateRow(h.plus_update)}
+            ${autoUpdateRow(h.auto_update)}
             <div class="pp-maint-row"><div><b>${T("רשימות חסימה", "Blocklists")}</b><span class="pp-muted pp-small">${T("מתעדכנות אוטומטית פעם בשבוע", "auto-updated weekly")}</span></div>
               <button class="pp-btn pp-btn-ghost pp-btn-sm" data-m="gravity"><i class="fa-solid fa-rotate"></i> ${T("עדכן רשימות", "Update lists")}</button></div>
             <div class="pp-maint-row"><div><b>${T("שרת DNS", "DNS server")}</b><span class="pp-muted pp-small">${T("אם אתרים נטענים לאט או לא בכלל", "if sites load slowly")}</span></div>
@@ -1683,6 +1704,7 @@
           <h5>${T("גיבויים", "Backups")}</h5><div class="pp-backups pp-muted">${T("טוען...", "Loading...")}</div>`;
         c.innerHTML = html;
         bindPlusUpdate(c, load);
+        bindAutoUpdate(c, load);
         bindDiag(c, load);
         renderBackups(c.querySelector(".pp-backups"));
         c.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", async () => {

@@ -52,7 +52,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.19.1"
+VERSION = "1.20.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -327,6 +327,8 @@ def plus_update_run():
         raise ApiError(L("Pi-hole Plus כבר מעודכן", "Pi-hole Plus is already up to date"))
     if stt["running"]:
         return {"status": "already_running"}
+    if _update_job["running"]:
+        raise ApiError(L("עדכון מערכת רץ עכשיו. חכה שיסתיים ואז נסה שוב.", "A system update is running. Wait for it to finish, then try again."))
     if osys.CONTAINER:
         raise ApiError(L("ב-Docker מעדכנים את ה-image: docker compose build --pull ואז docker compose up -d",
                          "In Docker the image is updated: docker compose build --pull, then docker compose up -d"))
@@ -434,6 +436,7 @@ def health():
         "plus_version": VERSION,
         "plus_update": plus_update_state(),
         "reboot_required": osys.reboot_required(),
+        "auto_update": auto_update_state(),
         "fail2ban_banned": banned,
         "autofix": autofix_state(),
     }
@@ -446,12 +449,22 @@ def run_system_update(pihole=True):
         raise ApiError(L("ב-Docker מעדכנים את ה-image, לא מתוך הממשק", "In Docker the image is updated, not from the interface"))
 
     ui = lang()
+    _update_job.update(running=True, started=int(time.time()), finished=0, ok=None)
 
     def job():
         _tl.lang = ui
-        _update_job.update(running=True, started=int(time.time()), finished=0, ok=None)
-        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-        ok = True
+        _system_update(pihole)
+
+    threading.Thread(target=job, daemon=True).start()
+    return {"status": "started"}
+
+
+def _system_update(pihole):
+    """The update itself: backup, system packages, Pi-hole, then a check that everything works. Returns True when all of it went well."""
+    # needrestart (Ubuntu) would restart this service in the middle of the update that it runs
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", NEEDRESTART_SUSPEND="1")
+    ok = True
+    try:
         with open(UPDATE_LOG, "w") as logf:
             logf.write("$ backup (before the update)\n")
             try:
@@ -475,11 +488,132 @@ def run_system_update(pihole=True):
                     logf.write(("  OK   " if c["ok"] else "  FAIL ") + L(c["he"], c["en"]) + "\n")
             except Exception as e:
                 logf.write(f"  verify failed: {e}\n")
+    except Exception as e:
+        ok = False
+        log("system update:", e)
+    finally:
         _update_job.update(running=False, finished=int(time.time()), ok=ok)
-        refresh_updates(False)
+    refresh_updates(False)
+    return ok
 
-    threading.Thread(target=job, daemon=True).start()
-    return {"status": "started"}
+
+# --------------------------------------------------------------------------- automatic nightly update
+# Off until someone turns it on in "Server health". Once a night: system packages, Pi-hole and Pi-hole Plus, and a restart of
+# the computer only when an update needs it. A night that was missed waits for the next one, so the home doesn't lose its
+# internet to a restart in the middle of the day. Updating Pi-hole Plus restarts this service, so the step it is in is kept
+# in state.json ("auto_update") and the new version carries on from it.
+AUTO_UPDATE_MINUTE = 30
+
+
+def auto_update_conf():
+    c = read_json(CONFIG_FILE, {}).get("auto_update") or {}
+    h = c.get("hour", 4)
+    return {"on": bool(c.get("on")) and bool(osys.PKG), "hour": h if isinstance(h, int) and 0 <= h <= 23 else 4, "reboot": c.get("reboot", True) is not False}
+
+
+def auto_update_state():
+    st = load_state().get("auto_update") or {}
+    return dict(auto_update_conf(), available=bool(osys.PKG), minute=AUTO_UPDATE_MINUTE, last=st.get("finished", 0), ok=st.get("ok"), running=bool(st.get("step")))
+
+
+def auto_update_set(body):
+    if not osys.PKG:
+        raise ApiError(L("ב-Docker מעדכנים את ה-image, לא מתוך הממשק", "In Docker the image is updated, not from the interface"))
+    full = read_json(CONFIG_FILE, {})
+    c = auto_update_conf()
+    for k in ("on", "reboot"):
+        if k in body:
+            c[k] = bool(body[k])
+    if "hour" in body:
+        try:
+            c["hour"] = int(body["hour"])
+        except (TypeError, ValueError):
+            c["hour"] = -1
+        if not 0 <= c["hour"] <= 23:
+            raise ApiError(L("שעה לא תקינה", "Invalid hour"))
+    full["auto_update"] = c
+    write_json(CONFIG_FILE, full, 0o644)
+    return auto_update_state()
+
+
+def _auto_update_note(**kw):
+    with state_lock:
+        st = load_state()
+        a = dict(st.get("auto_update") or {}, **kw)
+        st["auto_update"] = {k: v for k, v in a.items() if v is not None}
+        save_state(st)
+        return st["auto_update"]
+
+
+def _auto_update_finish(ok):
+    """The last step: restart the computer if an update needs it, all went well, and a restart for the same thing wasn't tried already."""
+    _auto_update_note(step=None, finished=int(time.time()), ok=ok)
+    if not ok:
+        af_log("העדכון הלילי לא הושלם. הפרטים ב\"בריאות השרת\". הניסיון הבא בלילה הבא.",
+               "The nightly update did not finish. Details are in Server health. It tries again next night.", ok=False, kind="update")
+        return
+    why = osys.reboot_reasons()
+    if not why or not auto_update_conf()["reboot"]:
+        return
+    if (load_state().get("auto_update") or {}).get("rebooted_for") == why:
+        log("nightly update: already restarted for", why)
+        return
+    if osys.packages_broken() or maint()["busy"]:
+        log("nightly update: packages are not in order, no restart")
+        return
+    _auto_update_note(rebooted_for=why)
+    af_log("השרת מופעל מחדש כדי להשלים עדכונים", "The server restarts to finish updates", kind="power")
+    time.sleep(5)  # lets the phone notification out
+    osys.power("reboot")
+
+
+def auto_update_tick(now=None):
+    """Called every half minute. One step at a time, so a restart of this service in between loses nothing."""
+    now = now or datetime.now()
+    st, day = load_state().get("auto_update") or {}, now.strftime("%Y-%m-%d")
+    step = st.get("step")
+    if step and st.get("day", "") < (now - timedelta(days=1)).strftime("%Y-%m-%d"):
+        _auto_update_note(step=None, plus_to=None)  # left from an old backup that was restored
+    elif step == "plus":  # Pi-hole Plus is being replaced, or was
+        if plus_update_state()["running"]:
+            return
+        want = st.get("plus_to")
+        _auto_update_note(plus_to=None)
+        _auto_update_finish(bool(st.get("ok", True)) and (not want or _vtuple(VERSION) >= _vtuple(want)))
+    elif step == "system":  # this service stopped in the middle of the system update
+        _auto_update_finish(False)
+    elif auto_update_conf()["on"] and now.hour == auto_update_conf()["hour"] and now.minute >= AUTO_UPDATE_MINUTE and st.get("day") != day:
+        if _update_job["running"] or osys.packages_busy():
+            return  # tries again in half a minute, until the hour ends
+        _update_job.update(running=True, started=int(time.time()), finished=0, ok=None)
+        _auto_update_note(day=day, step="system", ok=None)
+        subprocess.run(["pihole", "updatechecker"], capture_output=True, timeout=120)
+        _versions["data"] = None
+        ok = _system_update(True)
+        to = None
+        if ok and plus_update_check(True)["available"]:
+            to = _plus_upd["latest"]
+            _auto_update_note(step="plus", ok=ok, plus_to=to)  # before it starts: it restarts this service
+            try:
+                plus_update_run()
+                return
+            except Exception as e:
+                ok = False
+                log("nightly update of Pi-hole Plus:", e)
+        _auto_update_note(plus_to=None)
+        _auto_update_finish(ok)
+
+
+def auto_update_loop():
+    time.sleep(60)
+    while True:
+        try:
+            auto_update_tick()
+        except Exception as e:
+            log("nightly update:", e)
+            if _update_job["running"] and (load_state().get("auto_update") or {}).get("step") == "system":
+                _update_job.update(running=False, finished=int(time.time()), ok=False)
+        time.sleep(30)
 
 
 def update_log_tail():
@@ -1216,7 +1350,7 @@ def run_checks(fix=False):
     except Exception:
         pass
 
-    # 10. reboot needed (never automatic)
+    # 10. reboot needed (this check never restarts by itself; the nightly update may, when it is on)
     if osys.reboot_required():
         add("reboot", "warn", "עדכונים מחכים להפעלה מחדש של השרת", "Updates are waiting for a server reboot", True)
 
@@ -4836,6 +4970,7 @@ MUTATING = {
     "backup_now": lambda b: backup_now("manual"),
     "backup_restore": backup_restore,
     "backup_set": backup_set,
+    "auto_update_set": auto_update_set,
     "notify_set": notify_set,
     "notify_test": notify_test,
     "temp_allow_add": lambda b: temp_allow(b.get("domain"), b.get("minutes")),
@@ -4995,6 +5130,7 @@ def main():
     threading.Thread(target=https_renew_loop, daemon=True).start()
     threading.Thread(target=ca_dns_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
+    threading.Thread(target=auto_update_loop, daemon=True).start()
     threading.Thread(target=dns_handout_loop, daemon=True).start()
     threading.Thread(target=notify_loop, daemon=True).start()
     threading.Thread(target=temp_allow_loop, daemon=True).start()

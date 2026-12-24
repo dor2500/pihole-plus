@@ -61,6 +61,9 @@ DEVICES_HE = ["טלוויזיה בסלון", "האייפון של אמא", "המ
               "שואב רובוטי", "רמקול במטבח", "מדפסת", "", "מחשב בעבודה"]
 
 
+AUTO_UPDATE = {"on": True, "hour": 4, "reboot": True}
+
+
 def plus_api(ep, body):
     he = LANG["v"] == "he"
     now = int(time.time())
@@ -81,6 +84,7 @@ def plus_api(ep, body):
                                                           {"name": "FTL", "local": "v6.9", "remote": "v6.9", "update": False}]},
                 "plus_version": "1.4.0",
                 "reboot_required": False, "fail2ban_banned": 2,
+                "auto_update": dict(AUTO_UPDATE, available=True, minute=30, last=now - 9 * 3600, ok=True, running=False),
                 "autofix": {"enabled": True, "last_run": now - 240, "checks": [
                     {"id": "dns", "level": "ok", "ok": True, "label": "פענוח DNS עובד" if he else "DNS resolution works"},
                     {"id": "gravity", "level": "ok", "ok": True, "label": "רשימות החסימה עדכניות (לפני יומיים)" if he else "Blocklists are fresh (2 days old)"},
@@ -276,6 +280,9 @@ def plus_api(ep, body):
     if ep == "maint":
         return {"updates": 27, "packages": [], "reboot_required": True, "reboot_pkgs": ["libc6", "linux-image-6.8.0-90-generic", "libstdc++6", "tailscale", "systemd"],
                 "dpkg_broken": False, "dpkg_audit": "", "busy": False, "uptime": 677000}
+    if ep == "auto_update_set":
+        AUTO_UPDATE.update({k: v for k, v in body.items() if k in AUTO_UPDATE})
+        return AUTO_UPDATE
     if ep in ("action", "set_name", "autofix_run", "autofix_set", "power"):
         return {"status": "ok"}
     if ep == "ai_test":

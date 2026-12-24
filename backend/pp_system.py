@@ -3,6 +3,7 @@
 Pi-hole runs on Debian, Ubuntu, Raspberry Pi OS, Fedora, CentOS Stream, Alpine and in its own Docker container.
 INIT is "systemd", "openrc" or "container"; PKG is "apt", "dnf", "yum", "apk" or None (a container is updated as an image).
 """
+import glob
 import json
 import os
 import re
@@ -365,7 +366,10 @@ def upgradable(refresh=False):
 
 def upgrade_commands():
     if PKG == "apt":
-        return [["apt-get", "update"], ["apt-get", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "full-upgrade"], ["apt-get", "-y", "autoremove"]]
+        wait = ["-o", "DPkg::Lock::Timeout=600"]  # another package job may be running
+        return [["dpkg", "--configure", "-a"], ["apt-get", *wait, "update"],
+                ["apt-get", "-y", *wait, "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "full-upgrade"],
+                ["apt-get", "-y", *wait, "autoremove"]]
     if PKG in ("dnf", "yum"):
         return [[PKG, "-y", "upgrade"]]
     if PKG == "apk":
@@ -396,19 +400,49 @@ def _version(v):
     return [int(x) for x in re.findall(r"\d+", v)]
 
 
-def reboot_required():
+def reboot_reasons():
+    """What waits for a restart, as short texts that stay the same until it is done ("kernel 6.8.0-163-generic")."""
     if CONTAINER:
-        return False
+        return []
+    out = []
     if PKG == "apt":
-        return os.path.exists("/var/run/reboot-required")
-    # elsewhere: a newer kernel is installed than the one that runs
+        if os.path.exists("/var/run/reboot-required"):
+            try:
+                with open("/var/run/reboot-required.pkgs") as f:
+                    out = sorted({l.strip() for l in f if l.strip()})
+            except OSError:
+                pass
+            return out or ["system update"]
+        if os.path.isdir("/usr/share/update-notifier"):
+            return []  # this system writes the file above when it is needed
+    # Debian and Mint often have nothing that writes it, others have no such file: a newer kernel than the one that runs
     running = os.uname().release
     try:
         have = [d for d in os.listdir("/lib/modules") if os.path.isdir(f"/lib/modules/{d}/kernel")]
     except OSError:
-        return False
-    same = [d for d in have if d.split("-")[-1] == running.split("-")[-1] or not PKG == "apk"]  # Alpine: lts and virt are separate lines
-    return bool(same) and _version(max(same, key=_version)) > _version(running)
+        have = []
+    if PKG in ("apt", "apk"):  # generic / lts / virt, and the Raspberry Pi's v8 / 2712, are separate lines
+        have = [d for d in have if d.split("-")[-1] == running.split("-")[-1]]
+    if PKG == "apt":
+        have = [d for d in have if os.path.exists(f"/boot/vmlinuz-{d}")]
+    if have and _version(max(have, key=_version)) > _version(running):
+        out.append("kernel " + max(have, key=_version))
+    if PKG == "apt":  # parts every program holds on to, replaced since the computer started
+        try:
+            with open("/proc/stat") as f:
+                boot = next(int(l.split()[1]) for l in f if l.startswith("btime"))
+        except (OSError, StopIteration):
+            return out
+        for name in ("libc6", "systemd", "dbus"):
+            for path in glob.glob(f"/var/lib/dpkg/info/{name}.list") + glob.glob(f"/var/lib/dpkg/info/{name}:*.list"):
+                if os.path.getmtime(path) > boot:
+                    out.append(f"{name} {int(os.path.getmtime(path))}")
+                    break
+    return out
+
+
+def reboot_required():
+    return bool(reboot_reasons())
 
 
 def clock_synced():

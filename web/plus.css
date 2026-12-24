@@ -396,6 +396,9 @@ html.pp-theme-light .pp-st-bad, html.pp-theme-light .pp-verdict.pp-bad, html.pp-
 .pp-maint { display: flex; flex-direction: column; gap: 8px; }
 .pp-maint-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--pp-surface); border: 1px solid var(--pp-border); border-radius: 14px; padding: 12px 14px; flex-wrap: wrap; }
 .pp-maint-row b { display: block; }
+.pp-auto-upd > div:first-child { flex: 1; min-width: 200px; }
+.pp-auto-more { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; border-top: 1px solid var(--pp-border); padding-top: 10px; }
+.pp-auto-more select { width: auto; display: inline-block; }
 .pp-log { margin-top: 12px; max-height: 220px; overflow: auto; font-size: 11.5px; direction: ltr; text-align: left; white-space: pre-wrap; }
 .pp-seg { display: inline-flex; background: var(--pp-surface-2); border: 1px solid var(--pp-border-2); border-radius: 12px; padding: 3px; gap: 2px; }
 .pp-seg button { border: 0; background: transparent; color: var(--pp-text-2); padding: 6px 14px; border-radius: 9px; font: 600 13px var(--pp-font); cursor: pointer; }
