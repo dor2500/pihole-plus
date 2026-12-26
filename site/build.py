@@ -85,6 +85,7 @@ def page(lang):
         (T("התראות לטלפון", "Phone notifications"), T("מכשיר חדש ברשת, אינטרנט שנפל או תיקון שבוצע, דרך האפליקציה החינמית ntfy.", "A new device, a dropped connection or a repair, through the free ntfy app.")),
         (T("חסימת אפליקציות וזמן משפחה", "Block apps, and family time"), T("סוגרים טיקטוק, רובלוקס או יוטיוב במכשיר אחד בלבד, או מכבים את האינטרנט בכמה מכשירים יחד לשעה. הוא חוזר לבד.", "Close TikTok, Roblox or YouTube on one device only, or turn the internet off on several devices together for an hour. It comes back by itself.")),
         (T("מי נכנס, ומי חדש ברשת", "Who logged in, and who is new"), T("התראה כשהממשק נפתח ממכשיר חדש, וניתוק בלחיצה. אפשר גם לחסום כל מכשיר חדש ברשת עד שתאשר אותו.", "A notification when the interface is opened from a new device, and one click to log it out. You can also keep every new device offline until you approve it.")),
+        (T("מצב תקיפה", "Attack mode"), T("שישה סוכנים מנסים לפרוץ לשרת שלך בצורה בטוחה, מראים יומן חי ונותנים כפתור תיקון עם אפשרות ביטול.", "Six attackers run safe break-in attempts against your server, show a live log and offer one-click fixes with undo.")),
         (T("כניסה עם טביעת אצבע", "Fingerprint login"), T("נכנסים מהטלפון עם טביעת אצבע או זיהוי פנים במקום סיסמה.", "Log in from your phone with a fingerprint or Face ID instead of the password.")),
         ], shot("site-health", T("מסך בריאות השרת", "The server health screen")))
     ads = band("ads", "", T("גם הפרסומות ש-Pi-hole לבדו לא תופס", "The ads Pi-hole alone doesn't catch"),

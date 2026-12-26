@@ -340,6 +340,41 @@ def plus_api(ep, body):
         return {"ok": True, "provider": "Google Gemini", "reply": "כן" if he else "Yes"}
     if ep == "update_log":
         return {"job": {"running": False, "finished": 0}, "lines": []}
+    if ep.startswith("attack_"):
+        atk = CERTS.setdefault("attack", {"fixed": set()})
+        if ep == "attack_fix" and body.get("id") == "dnssec":
+            atk["fixed"].add("dnssec")
+        elif ep == "attack_undo" and body.get("id") == "f1":
+            atk["fixed"].discard("dnssec")
+        fixed = "dnssec" in atk["fixed"]
+        agents = [
+            ("scout", "fa-binoculars", "הסייר" if he else "The scout", "מחפש דלתות פתוחות בשרת" if he else "Looks for open doors on the server", 0),
+            ("login", "fa-key", "פורץ הסיסמאות" if he else "The password breaker", "מנחש סיסמאות ומנסה להיכנס בלי סיסמה" if he else "Guesses passwords and tries to get in without one", 0),
+            ("web", "fa-globe", "תוקף האתר" if he else "The web attacker", "תוקף את ממשק הניהול ואת מסך החסימה" if he else "Attacks the interface and the block page", 0),
+            ("dns", "fa-route", "זייפן ה-DNS" if he else "The DNS forger", "מנסה להעביר תשובות מזויפות ולעקוף את החסימה" if he else "Tries forged answers and ways around the blocking", 0 if fixed else 1),
+            ("files", "fa-folder-open", "גנב הקבצים" if he else "The file thief", "מתחבר לתיקיות המשותפות בלי סיסמה" if he else "Connects to shared folders without a password", 0),
+            ("insider", "fa-user-secret", "הפולש מבפנים" if he else "The insider", "מתחזה למשתמש חלש בשרת ומחפש סודות" if he else "Acts as a powerless user on the server and looks for secrets", 0),
+        ]
+        findings = [] if fixed else [{
+            "id": "dnssec", "agent": "dns", "sev": "medium", "fixable": True,
+            "title": "תשובת DNS מזויפת התקבלה" if he else "A forged DNS answer was accepted",
+            "why": "Pi-hole לא בודק חתימות, אז תשובה מזויפת יכולה להעביר אותך לאתר מתחזה." if he else "Pi-hole doesn't check signatures, so a forged answer could lead you to a fake site.",
+            "todo": "DNSSEC יופעל. אתרים מעטים שהחתימה שלהם שבורה יפסיקו להיפתח." if he else "DNSSEC will be turned on. The few sites with a broken signature will stop opening.",
+        }]
+        return {
+            "running": False, "busy": False, "started": now - 45, "finished": now - 30, "stopped": False, "target": "192.168.1.10",
+            "agents": [{"id": a, "icon": ic, "name": n, "what": w, "hits": h, "state": "done"} for a, ic, n, w, h in agents],
+            "log": [
+                {"t": now - 45, "agent": "scout", "kind": "try", "text": "סורק את כל 65,535 הפורטים של 192.168.1.10" if he else "Scanning all 65,535 ports of 192.168.1.10"},
+                {"t": now - 42, "agent": "scout", "kind": "safe", "text": "חומת האש לא פותחת כלום לכל העולם" if he else "The firewall opens nothing to the whole world"},
+                {"t": now - 39, "agent": "login", "kind": "safe", "text": "אף סיסמה נפוצה לא עבדה" if he else "No common password worked"},
+                {"t": now - 36, "agent": "web", "kind": "safe", "text": "המנוע סגור לרשת ודחה מפתחות מזויפים" if he else "The engine is closed to the network and refused forged keys"},
+                {"t": now - 33, "agent": "dns", "kind": "safe" if fixed else "hit", "text": ("Pi-hole דחה את הזיוף" if fixed else "תשובת DNS מזויפת התקבלה") if he else ("Pi-hole refused the forgery" if fixed else "A forged DNS answer was accepted")},
+            ],
+            "findings": findings,
+            "fixes": [{"id": "f1", "t": now - 10, "title": "תשובת DNS מזויפת התקבלה" if he else "A forged DNS answer was accepted"}] if fixed else [],
+            "verified": fixed,
+        }
     return {"error": "unknown endpoint"}
 
 
@@ -373,7 +408,7 @@ class Handler(SimpleHTTPRequestHandler):
             after += "<script>setInterval(function(){var e=document.querySelector(%s);if(e)e.scrollIntoView({block:'center'});},300)</script>" % json.dumps(qs["show"][0])
         if qs.get("open"):
             after += "<script>addEventListener('load',()=>setTimeout(()=>{location.hash='';var P=window.PiholePlus;var t=%s;" \
-                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,settings:P.openSettings,youtube:P.openYouTube,filters:P.openFilters,sites:P.openSites,certs:P.openCerts,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
+                     "var f={ai:P.openAI,check:()=>P.openCheck(%s),devices:P.openDevices,health:P.openHealth,attack:P.openAttack,settings:P.openSettings,youtube:P.openYouTube,filters:P.openFilters,sites:P.openSites,certs:P.openCerts,palette:()=>{P.openPalette();var i=document.querySelector('.pp-palette input');if(i&&q){i.value=q;i.dispatchEvent(new Event('input'));}},power:P.openPower,bell:P.openBell}[t];f&&f();" \
                      "var q=%s;if(q&&t==='ai')setTimeout(()=>{var a=document.querySelector('.pp-chat textarea');a.value=q;" \
                      "a.form.requestSubmit();},400);},300));</script>" % (
                          json.dumps(qs["open"][0]), json.dumps(qs.get("domain", ["ads.example-tv.com"])[0]), json.dumps(qs.get("ask", [""])[0]))

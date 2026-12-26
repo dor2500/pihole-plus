@@ -20,7 +20,7 @@ def walk(code):
             yield from walk(c)
 
 
-for name in ("pihole_plus", "pp_system"):
+for name in ("pihole_plus", "pp_system", "pp_attack"):
     mod = importlib.import_module(name)
     codes = list(walk(compile(open(mod.__file__, encoding="utf-8").read(), mod.__file__, "exec")))
     known = set(vars(mod)) | set(dir(builtins)) | {i.argval for c in codes for i in dis.get_instructions(c) if i.opname == "STORE_GLOBAL"}

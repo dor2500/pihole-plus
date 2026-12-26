@@ -321,6 +321,7 @@
     { id: "youtube", icon: "fa-tv", he: "יוטיוב בלי פרסומות", en: "YouTube without ads", open: openYouTube },
     { id: "certs", icon: "fa-certificate", he: "תעודות ומסך חסימה", en: "Certificates & block page", open: openCerts },
     { id: "health", icon: "fa-heart-pulse", he: "בריאות השרת", en: "Server health", open: openHealth },
+    { id: "attack", icon: "fa-crosshairs", he: "מצב תקיפה", en: "Attack mode", open: openAttack },
     { id: "settings", icon: "fa-sliders", he: "הגדרות Pi-hole Plus", en: "Pi-hole Plus settings", open: openSettings },
   ];
   function injectSidebar() {
@@ -959,8 +960,9 @@
     const c = el(`<div class="pp-security pp-no-tr"><div class="pp-sec-top"><div class="pp-ring pp-ring-lg" style="--p:${s ? s.score : 0}"><span>${s ? s.score : "–"}</span></div>
       <div><h4>${T("ציון אבטחה", "Security score")}</h4><p class="pp-muted">${T("כמה הרשת והשרת מוגנים. כל סעיף שחסר מוריד נקודות.", "How well the network and server are protected. Each missing item costs points.")}</p></div></div>
       <div class="pp-checks">${s ? s.items.map((i) => `<div class="pp-chk pp-lv-${i.ok ? "ok" : "warn"}"><i class="fa-solid ${i.ok ? "fa-circle-check" : "fa-triangle-exclamation"}"></i><span>${esc(i.label)}${i.ok ? "" : `<small class="pp-muted"> · ${esc(i.tip)}</small>`}</span><b class="pp-muted pp-small">${i.got}/${i.pts}</b></div>`).join("") : ""}</div>
-      <div class="pp-row-end pp-gap"><button class="pp-btn pp-btn-ghost" data-ai><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("איך משפרים את הציון?", "How do I improve it?")}</button></div></div>`);
+      <div class="pp-row-end pp-gap"><button class="pp-btn pp-btn-ghost" data-atk><i class="fa-solid fa-crosshairs"></i> ${T("בדוק במצב תקיפה", "Test in attack mode")}</button><button class="pp-btn pp-btn-ghost" data-ai><i class="fa-solid fa-wand-magic-sparkles"></i> ${T("איך משפרים את הציון?", "How do I improve it?")}</button></div></div>`);
     openPanel("security", T("ציון אבטחה", "Security score"), "fa-shield-halved", c);
+    c.querySelector("[data-atk]").addEventListener("click", () => { closePanel(); setTimeout(openAttack, 280); });
     c.querySelector("[data-ai]").addEventListener("click", () => { closePanel(); setTimeout(() => askAI(T("איך אני משפר את ציון האבטחה של הרשת? תן צעדים פשוטים.", "How can I improve my network security score? Give simple steps.")), 280); });
   }
 
@@ -1970,6 +1972,91 @@
     load();
   }
 
+  // ------------------------------------------------------------------ attack mode
+  function openAttack() {
+    const c = el(`<div class="pp-settings pp-attack pp-no-tr"><div class="pp-skeleton tall"></div><div class="pp-skeleton tall"></div></div>`);
+    const p = openPanel("attack", T("מצב תקיפה", "Attack mode"), "fa-crosshairs", c, { wide: true });
+    let timer = 0, acting = false;
+    p._onClose = () => clearTimeout(timer);
+    const sevLabel = { high: T("גבוה", "High"), medium: T("בינוני", "Medium"), low: T("נמוך", "Low") };
+    const kindIcon = { try: "fa-bolt", safe: "fa-circle-check", hit: "fa-triangle-exclamation", info: "fa-circle-info" };
+    async function load() {
+      try { render(await api("attack_state")); } catch (e) { if (c.isConnected) c.innerHTML = `<p class="pp-err">${esc(e.message)}</p>`; }
+    }
+    function render(s) {
+      clearTimeout(timer);
+      if (!c.isConnected) return;
+      const busy = s.running || s.busy || acting;
+      const prevLog = c.querySelector(".pp-atk-log");
+      const atEnd = !prevLog || prevLog.scrollHeight - prevLog.scrollTop - prevLog.clientHeight < 28;
+      const agentName = Object.fromEntries(s.agents.map((a) => [a.id, a.name]));
+      const statusTxt = s.running ? `<i class="fa-solid fa-spinner fa-spin"></i> ${T("התקיפה פועלת עכשיו…", "Attack in progress…")}`
+        : s.started ? `${s.stopped ? T("נעצר", "Stopped") : T("הושלם", "Finished")} · ${ago(s.finished || s.started)}`
+        : T("עוד לא הורצה תקיפה.", "No attack has run yet.");
+      c.innerHTML = `<div class="pp-atk-top"><div><p class="pp-small">${T(`6 תוקפים מריצים ניסיונות פריצה אמיתיים ולא הרסניים נגד השרת שלך (<bdi dir="ltr">${esc(s.target)}</bdi>), כדי למצוא פרצות לפני שמישהו אחר ימצא.`, `6 attackers run real, non-destructive break-in attempts against your server (<bdi dir="ltr">${esc(s.target)}</bdi>), to find weak spots before anyone else does.`)}</p>
+          <span class="pp-muted pp-small">${statusTxt}</span></div>
+          ${s.running ? `<button class="pp-btn pp-btn-danger" data-stop><i class="fa-solid fa-stop"></i> ${T("עצור תקיפה", "Stop attack")}</button>`
+            : `<button class="pp-btn pp-btn-primary" data-start ${busy ? "disabled" : ""}><i class="fa-solid fa-play"></i> ${s.started ? T("תקוף שוב", "Attack again") : T("התחל תקיפה", "Start attack")}</button>`}</div>
+        <div class="pp-atk-agents">${s.agents.map((a) => `<div class="pp-atk-agent pp-atk-${a.state} ${a.hits ? "pp-atk-hit" : ""}">
+          <div class="pp-atk-ahead"><i class="fa-solid ${esc(a.icon)}"></i><b>${esc(a.name)}</b>
+          ${a.state === "running" ? `<span class="pp-status pp-st-atk"><i class="fa-solid fa-spinner fa-spin"></i> ${T("תוקף", "Running")}</span>`
+            : a.state === "done" && a.hits ? `<span class="pp-status pp-st-bad">${a.hits} ${T("נמצאו", "found")}</span>`
+            : a.state === "done" ? `<span class="pp-status pp-st-good"><i class="fa-solid fa-check"></i> ${T("עמד", "Held")}</span>`
+            : `<span class="pp-status pp-st-idle">${T("ממתין", "Waiting")}</span>`}</div>
+          <span class="pp-muted pp-small">${esc(a.what)}</span></div>`).join("")}</div>
+        <section><h5>${T("ממצאים", "Findings")}${s.findings.length ? ` <span class="pp-atk-count">${s.findings.length}</span>` : ""}</h5>
+          ${s.findings.length ? `<div class="pp-atk-findings">${s.findings.map((f) => `<div class="pp-atk-find pp-sev-${esc(f.sev)}">
+            <div class="pp-atk-fhead"><span class="pp-sev">${esc(sevLabel[f.sev] || f.sev)}</span><b>${esc(f.title)}</b><span class="pp-muted pp-small">${esc(agentName[f.agent] || f.agent)}</span></div>
+            <p class="pp-small">${isolate(esc(f.why))}</p>
+            <div class="pp-atk-ftodo"><span class="pp-muted pp-small">${isolate(esc(f.todo))}</span>
+            ${f.fixable ? `<button class="pp-btn pp-btn-primary pp-btn-sm" data-fix="${esc(f.id)}" ${busy ? "disabled" : ""}><i class="fa-solid fa-wrench"></i> ${T("תקן", "Fix")}</button>` : ""}</div></div>`).join("")}</div>`
+            : s.finished && !s.stopped && !s.running ? `<div class="pp-verdict pp-good"><i class="fa-solid fa-circle-check"></i><div><b>${T("השרת עמד בכל ההתקפות", "The server held against all attacks")}</b><span>${T("לא נמצאו פרצות פתוחות.", "No open vulnerabilities were found.")}</span></div></div>`
+            : `<p class="pp-muted pp-small">${s.running ? T("הסוכנים בודקים עכשיו… ממצאים יופיעו כאן מיד.", "Attackers are probing now… findings appear here right away.") : T("לחץ \"התחל תקיפה\" כדי להריץ את כל הסוכנים.", "Press \"Start attack\" to run all attackers.")}</p>`}</section>
+        <section><h5>${T("יומן תקיפה", "Attack log")}</h5>
+          ${s.log.length ? `<div class="pp-atk-log">${s.log.map((ln) => `<div class="pp-atk-line pp-ak-${esc(ln.kind)}">
+            <i class="fa-solid ${kindIcon[ln.kind] || "fa-circle-info"}"></i>
+            <span class="pp-atk-who">${esc(agentName[ln.agent] || ln.agent)}</span>
+            <span class="pp-atk-txt">${isolate(esc(ln.text))}</span>
+            <time class="pp-muted">${new Date(ln.t * 1000).toLocaleTimeString(HE ? "he-IL" : "en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time></div>`).join("")}</div>`
+            : `<p class="pp-muted pp-small">${T("היומן יופיע כאן בזמן אמת.", "The log appears here in real time.")}</p>`}</section>
+        ${s.fixes.length ? `<section><h5>${T("תיקונים שבוצעו", "Applied fixes")}</h5>${s.fixes.map((x) => `<div class="pp-maint-row"><div><b>${esc(x.title)}</b><span class="pp-muted pp-small">${ago(x.t)}</span></div>
+          <button class="pp-btn pp-btn-ghost pp-btn-sm" data-undo="${esc(x.id)}" ${busy ? "disabled" : ""}><i class="fa-solid fa-rotate-left"></i> ${T("בטל תיקון", "Undo")}</button></div>`).join("")}</section>` : ""}`;
+      const logEl = c.querySelector(".pp-atk-log");
+      if (logEl && (atEnd || s.running)) logEl.scrollTop = logEl.scrollHeight;
+      const startBtn = c.querySelector("[data-start]");
+      if (startBtn) startBtn.addEventListener("click", async () => {
+        acting = true; startBtn.disabled = true;
+        try { render(await api("attack_start", {})); } catch (e) { toast(e.message, "err"); } finally { acting = false; }
+      });
+      const stopBtn = c.querySelector("[data-stop]");
+      if (stopBtn) stopBtn.addEventListener("click", async () => {
+        stopBtn.disabled = true;
+        try { render(await api("attack_stop", {})); toast(T("עוצר את התקיפה…", "Stopping the attack…"), "info"); } catch (e) { toast(e.message, "err"); }
+      });
+      c.querySelectorAll("[data-fix]").forEach((b) => b.addEventListener("click", async () => {
+        const f = s.findings.find((x) => x.id === b.dataset.fix);
+        if (!f || !(await confirmBox(T("לתקן את הממצא?", "Fix this finding?"), f.todo + "\n\n" + T("לאחר התיקון הסוכן יתקוף שוב כדי לוודא שהפרצה נסגרה. תמיד אפשר לבטל.", "After fixing, the attacker runs again to verify it is closed. You can undo this later."), T("תקן עכשיו", "Fix now")))) return;
+        acting = true; b.disabled = true; b.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${T("מתקן…", "Fixing…")}`;
+        try {
+          const r = await api("attack_fix", { id: f.id });
+          acting = false; render(r);
+          toast(r.verified ? T("תוקן ואומת בתקיפה חוזרת ✓", "Fixed and verified by re-attack ✓") : T("התיקון בוצע ✓", "Fix applied ✓"), "ok");
+        } catch (e) { acting = false; toast(e.message, "err"); load(); }
+      }));
+      c.querySelectorAll("[data-undo]").forEach((b) => b.addEventListener("click", async () => {
+        if (!(await confirmBox(T("לבטל את התיקון?", "Undo this fix?"), T("ההגדרה הקודמת תוחזר, והסוכן יבדוק שוב.", "The previous setting is restored and the attacker checks again."), T("בטל תיקון", "Undo"), true))) return;
+        acting = true; b.disabled = true; b.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>`;
+        try {
+          const r = await api("attack_undo", { id: b.dataset.undo });
+          acting = false; render(r);
+          toast(T("התיקון בוטל", "Fix undone"), "ok");
+        } catch (e) { acting = false; toast(e.message, "err"); load(); }
+      }));
+      if (s.running || s.busy) timer = setTimeout(load, 1200);
+    }
+    load();
+  }
+
   // ------------------------------------------------------------------ certificates: block page + YouTube in the browser
   function openCerts() {
     const c = el(`<div class="pp-settings pp-certs pp-no-tr"><div class="pp-skeleton tall"></div></div>`);
@@ -2285,5 +2372,5 @@
     if (c) openCheck(c[1]);
   }
   boot();
-  window.PiholePlus = { openAI, openCheck, openVirusTotal, openDevices, openHealth, openSettings, openPalette, openFilters, openSites, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
+  window.PiholePlus = { openAI, openCheck, openVirusTotal, openDevices, openHealth, openAttack, openSettings, openPalette, openFilters, openSites, openYouTube, openCerts, openPower: () => openPower($('#pp-nav [data-act="power"]')), openBell: () => openBell($('#pp-nav [data-act="bell"]')) };
 })();

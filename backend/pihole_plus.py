@@ -24,6 +24,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import pp_attack
 import pp_system as osys  # everything that differs between operating systems
 
 CONF_DIR = "/etc/pihole-plus"
@@ -53,7 +54,7 @@ def ftl_base():
     return "http://127.0.0.1:80/api"
 BLOCK_GROUP = "pihole-plus-no-internet"
 BLOCK_REGEX_COMMENT = "pihole-plus: block everything for devices in pihole-plus-no-internet"
-VERSION = "1.22.1"
+VERSION = "1.23.0"
 REPO = "dor2500/pihole-plus"
 SELF_UPDATE_LOG = "/var/log/pihole-plus-selfupdate.log"
 BACKUP_DIR = "/var/backups/pihole-plus"
@@ -5476,7 +5477,10 @@ def block_why(body):
     return done(key, *((cat[2], cat[3]) if cat else {"doh": ("עקיפת הסינון", "Bypassing the filter"), "custom": ("חוק שנקבע ברשת הזאת", "A rule set on this network"), "iplog": ("קישורים שחושפים כתובת IP", "Links that reveal an IP address")}.get(key, ("רשימת חסימה כללית", "General blocklist"))))
 
 
+pp_attack.app = sys.modules[__name__]
+
 READ_ONLY = {
+    "attack_state": pp_attack.state,
     "sites": sites_status,
     "vt_status": vt_status,
     "filters": filters_status,
@@ -5513,6 +5517,10 @@ READ_ONLY = {
     "maint": lambda b: maint(),
 }
 MUTATING = {
+    "attack_start": pp_attack.start,
+    "attack_stop": pp_attack.stop,
+    "attack_fix": pp_attack.fix,
+    "attack_undo": pp_attack.undo,
     "filters_set": filters_set,
     "site_add": site_add,
     "vt_key": vt_key,
